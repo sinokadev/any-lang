@@ -3,7 +3,7 @@ from parser import Parser
 from lexer import Lexer
 from evaluation import Environment
 
-def kep_print(*args):
+def any_print(*args):
     converted = []
     for arg in args:
         if isinstance(arg, bool):
@@ -22,7 +22,7 @@ def run_file(filename):
 
     ast = parser.parse_program()
     env = Environment()
-    env.funcs["print"] = kep_print
+    env.funcs["print"] = any_print
     env.eval_program(ast)
 
     print(ast)
