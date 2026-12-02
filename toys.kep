@@ -1,0 +1,67 @@
+# Any Lang: 완전배수를 순서대로 N개 출력하는 프로그램
+
+func idiv(a, b) {
+    if b == 0 {
+        return 0
+    }
+    let q = 0
+    let rem = a
+    for rem >= b {
+        rem = rem - b
+        q = q + 1
+    }
+    return q
+}
+
+func mod(a, b) {
+    return a - idiv(a, b) * b
+}
+
+# 완전배수 판별 (정의 기반)
+func is_perfect_multiple(n) {
+    if n < 18 {
+        return false
+    }
+
+    let found = 0
+    let sum = 0
+    let d = idiv(n, 2)
+
+    for d >= 2 {
+        if mod(n, d) == 0 {
+            sum = sum + d
+            found = found + 1
+            if found == 3 {
+                return mod(sum, n) == 0
+            }
+        }
+        d = d - 1
+    }
+
+    return false
+}
+
+# 완전배수를 작은 것부터 순서대로 target_count개 출력
+func print_first_n_perfect_multiples(target_count) {
+    let found_count = 0
+    let num = 18
+    let b = 0
+    let c = 0
+    let d = 0
+
+    print("=== 완전배수", target_count, "개 출력 ===")
+
+    for found_count < target_count {
+        if is_perfect_multiple(num) {
+            found_count = found_count + 1
+            b = idiv(num, 2)
+            c = idiv(num, 3)
+            d = idiv(num, 6)
+            print(found_count, "번째 완전배수:", num, "(", b, "+", c, "+", d, ")")
+        }
+        num = num + 6
+    }
+}
+
+# --- 실행부 ---
+print_first_n_perfect_multiples(10)
