@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 class RuntimeObject: CustomStringConvertible {
     var classObject: ClassObject { Builtins.noneClass }
@@ -247,6 +252,208 @@ enum Builtins {
     }
 
     static let funcClass = ClassObject(name: "func")
+    static let moduleClass = ClassObject(name: "module")
+
+    private static func requireNumericArgs(_ args: [RuntimeObject], count: Int, name: String) throws -> [Double] {
+        guard args.count == count else {
+            throw AnyLangError.runtimeError("\(name)() expected \(count) argument(s), got \(args.count)")
+        }
+        return try args.map { arg in
+            guard let num = arg.asDouble else {
+                throw AnyLangError.runtimeError("\(name)() expected a number, got '\(arg.typeName)'")
+            }
+            return num
+        }
+    }
+
+    private static func numericAbs(_ args: [RuntimeObject]) throws -> RuntimeObject {
+        guard args.count == 1 else {
+            throw AnyLangError.runtimeError("abs() expected 1 argument, got \(args.count)")
+        }
+        if let i = args[0] as? IntObject {
+            return IntObject(Swift.abs(i.value))
+        }
+        if let f = args[0] as? FloatObject {
+            return FloatObject(Swift.abs(f.value))
+        }
+        throw AnyLangError.runtimeError("bad operand type for abs(): '\(args[0].typeName)'")
+    }
+
+    static let nativeModules: [String: () -> ModuleObject] = [
+        "builtins": {
+            var exports: [String: RuntimeObject] = [:]
+            exports["float"] = Builtins.floatClass
+            exports["id"] = FunctionObject(
+                name: "id",
+                kind: .native { args in
+                    guard args.count == 1 else {
+                        throw AnyLangError.runtimeError(
+                            "id() takes exactly one argument (\(args.count) given)"
+                        )
+                    }
+                    let address = Int(bitPattern: Unmanaged.passUnretained(args[0]).toOpaque())
+                    return IntObject(address)
+                }
+            )
+            exports["len"] = FunctionObject(
+                name: "len",
+                kind: .native { args in
+                    guard args.count == 1 else {
+                        throw AnyLangError.runtimeError(
+                            "len() takes exactly one argument (\(args.count) given)"
+                        )
+                    }
+                    switch args[0] {
+                    case let s as StringObject:
+                        return IntObject(s.value.count)
+                    case let l as ListObject:
+                        return IntObject(l.elements.count)
+                    default:
+                        throw AnyLangError.runtimeError(
+                            "object of type '\(args[0].typeName)' has no len()"
+                        )
+                    }
+                }
+            )
+            exports["abs"] = FunctionObject(name: "abs", kind: .native(numericAbs))
+            exports["min"] = FunctionObject(
+                name: "min",
+                kind: .native { args in
+                    let nums = try requireNumericArgs(args, count: 2, name: "min")
+                    return nums[0] <= nums[1] ? args[0] : args[1]
+                }
+            )
+            exports["max"] = FunctionObject(
+                name: "max",
+                kind: .native { args in
+                    let nums = try requireNumericArgs(args, count: 2, name: "max")
+                    return nums[0] >= nums[1] ? args[0] : args[1]
+                }
+            )
+            return ModuleObject(name: "builtins", exports: exports)
+        },
+        "math": {
+            var exports: [String: RuntimeObject] = [:]
+            exports["pi"] = FloatObject(Double.pi)
+            exports["e"] = FloatObject(Foundation.exp(1.0))
+            exports["sqrt"] = FunctionObject(
+                name: "sqrt",
+                kind: .native { args in
+                    let x = try requireNumericArgs(args, count: 1, name: "sqrt")[0]
+                    guard x >= 0 else {
+                        throw AnyLangError.runtimeError("math domain error in sqrt()")
+                    }
+                    return FloatObject(Foundation.sqrt(x))
+                }
+            )
+            exports["pow"] = FunctionObject(
+                name: "pow",
+                kind: .native { args in
+                    let nums = try requireNumericArgs(args, count: 2, name: "pow")
+                    return FloatObject(Foundation.pow(nums[0], nums[1]))
+                }
+            )
+            exports["abs"] = FunctionObject(name: "abs", kind: .native(numericAbs))
+            exports["floor"] = FunctionObject(
+                name: "floor",
+                kind: .native { args in
+                    let x = try requireNumericArgs(args, count: 1, name: "floor")[0]
+                    return IntObject(Int(Foundation.floor(x)))
+                }
+            )
+            exports["ceil"] = FunctionObject(
+                name: "ceil",
+                kind: .native { args in
+                    let x = try requireNumericArgs(args, count: 1, name: "ceil")[0]
+                    return IntObject(Int(Foundation.ceil(x)))
+                }
+            )
+            exports["sin"] = FunctionObject(
+                name: "sin",
+                kind: .native { args in
+                    let x = try requireNumericArgs(args, count: 1, name: "sin")[0]
+                    return FloatObject(Foundation.sin(x))
+                }
+            )
+            exports["cos"] = FunctionObject(
+                name: "cos",
+                kind: .native { args in
+                    let x = try requireNumericArgs(args, count: 1, name: "cos")[0]
+                    return FloatObject(Foundation.cos(x))
+                }
+            )
+            exports["tan"] = FunctionObject(
+                name: "tan",
+                kind: .native { args in
+                    let x = try requireNumericArgs(args, count: 1, name: "tan")[0]
+                    return FloatObject(Foundation.tan(x))
+                }
+            )
+            exports["log"] = FunctionObject(
+                name: "log",
+                kind: .native { args in
+                    let x = try requireNumericArgs(args, count: 1, name: "log")[0]
+                    guard x > 0 else {
+                        throw AnyLangError.runtimeError("math domain error in log()")
+                    }
+                    return FloatObject(Foundation.log(x))
+                }
+            )
+            return ModuleObject(name: "math", exports: exports)
+        },
+        "sys": {
+            var exports: [String: RuntimeObject] = [:]
+            exports["argv"] = ListObject(CommandLine.arguments.map { StringObject($0) })
+            exports["version"] = StringObject("AnyLang 0.1")
+            #if os(macOS)
+            exports["platform"] = StringObject("macos")
+            #elseif os(Linux)
+            exports["platform"] = StringObject("linux")
+            #else
+            exports["platform"] = StringObject("unknown")
+            #endif
+            exports["exit"] = FunctionObject(
+                name: "exit",
+                kind: .native { args in
+                    guard args.count <= 1 else {
+                        throw AnyLangError.runtimeError("sys.exit() expected at most 1 argument, got \(args.count)")
+                    }
+                    var code: Int32 = 0
+                    if let first = args.first {
+                        guard let intObj = first as? IntObject else {
+                            throw AnyLangError.runtimeError("sys.exit() expected int exit code, got '\(first.typeName)'")
+                        }
+                        code = Int32(intObj.value)
+                    }
+                    exit(code)
+                }
+            )
+            return ModuleObject(name: "sys", exports: exports)
+        }
+    ]
+}
+
+final class ModuleObject: RuntimeObject {
+    let name: String
+    var exports: [String: RuntimeObject]
+
+    init(name: String, exports: [String: RuntimeObject] = [:]) {
+        self.name = name
+        self.exports = exports
+    }
+
+    override var classObject: ClassObject { Builtins.moduleClass }
+    override var description: String { "<module '\(name)'>" }
+}
+
+final class EvaluatorState {
+    var fromCounters: [ObjectIdentifier: Int] = [:]
+    var loadedModules: [String: ModuleObject] = [:]
+    let scriptDirectory: String
+
+    init(scriptDirectory: String = FileManager.default.currentDirectoryPath) {
+        self.scriptDirectory = scriptDirectory
+    }
 }
 
 enum EvalControl {
@@ -258,26 +465,30 @@ final class Environment {
     var variables: [String: RuntimeObject] = [:]
     var variableTypes: [String: ClassObject] = [:]
     let parent: Environment?
-    private var fromCounters: [ObjectIdentifier: Int] = [:]
+    let state: EvaluatorState
+    let currentDirectory: String
     private var inlineFromLists: [Int: ListObject] = [:]
+    private var exportModule: ModuleObject?
 
-    private var rootEnv: Environment {
-        parent?.rootEnv ?? self
-    }
-
-    init(parent: Environment? = nil) {
+    init(
+        parent: Environment? = nil,
+        state: EvaluatorState? = nil,
+        directory: String? = nil
+    ) {
         self.parent = parent
+        let resolvedState = state ?? parent?.state ?? EvaluatorState()
+        self.state = resolvedState
+        self.currentDirectory = directory ?? parent?.currentDirectory ?? resolvedState.scriptDirectory
     }
 
-    static func createGlobal() -> Environment {
-        let env = Environment()
+    private static func registerPrelude(into env: Environment) {
         env.variables["int"] = Builtins.intClass
-        env.variables["float"] = Builtins.floatClass
         env.variables["str"] = Builtins.strClass
         env.variables["bool"] = Builtins.boolClass
         env.variables["list"] = Builtins.listClass
         env.variables["func"] = Builtins.funcClass
         env.variables["type"] = Builtins.typeClass
+        env.variables["module"] = Builtins.moduleClass
         env.variables["print"] = FunctionObject(
             name: "print",
             kind: .native { args in
@@ -285,18 +496,25 @@ final class Environment {
                 return NoneObject.shared
             }
         )
-        env.variables["id"] = FunctionObject(
-            name: "id",
-            kind: .native { args in
-                guard args.count == 1 else {
-                    throw AnyLangError.runtimeError(
-                        "id() takes exactly one argument (\(args.count) given)"
-                    )
-                }
-                let address = Int(bitPattern: Unmanaged.passUnretained(args[0]).toOpaque())
-                return IntObject(address)
-            }
-        )
+    }
+
+    static func createGlobal(
+        scriptDirectory: String = FileManager.default.currentDirectoryPath
+    ) -> Environment {
+        let state = EvaluatorState(scriptDirectory: scriptDirectory)
+        let env = Environment(state: state, directory: scriptDirectory)
+        registerPrelude(into: env)
+        return env
+    }
+
+    private static func createModuleEnvironment(
+        sharing state: EvaluatorState,
+        directory: String,
+        exportModule: ModuleObject
+    ) -> Environment {
+        let env = Environment(parent: nil, state: state, directory: directory)
+        registerPrelude(into: env)
+        env.exportModule = exportModule
         return env
     }
 
@@ -341,6 +559,7 @@ final class Environment {
                 try validateType(value, expected: expectedType, context: "assignment to '\(name)'")
             }
             variables[name] = value
+            exportModule?.exports[name] = value
         } else if let parent = parent {
             try parent.assignVariable(name, value: value)
         } else {
@@ -353,7 +572,65 @@ final class Environment {
             try assignVariable(name, value: value)
         } else {
             variables[name] = value
+            exportModule?.exports[name] = value
         }
+    }
+
+    private func loadModule(named moduleName: String) throws -> ModuleObject {
+        if let cached = state.loadedModules[moduleName] {
+            return cached
+        }
+
+        if let nativeBuilder = Builtins.nativeModules[moduleName] {
+            let mod = nativeBuilder()
+            state.loadedModules[moduleName] = mod
+            return mod
+        }
+
+        let fileName = "\(moduleName).kep"
+        let localPath = URL(fileURLWithPath: currentDirectory)
+            .appendingPathComponent(fileName)
+            .standardizedFileURL.path
+        let rootPath = URL(fileURLWithPath: state.scriptDirectory)
+            .appendingPathComponent(fileName)
+            .standardizedFileURL.path
+
+        let fm = FileManager.default
+        let resolvedPath: String
+        if fm.fileExists(atPath: localPath) {
+            resolvedPath = localPath
+        } else if fm.fileExists(atPath: rootPath) {
+            resolvedPath = rootPath
+        } else {
+            throw AnyLangError.runtimeError(
+                "Module '\(moduleName)' not found (searched '\(localPath)')"
+            )
+        }
+
+        let source = try String(contentsOfFile: resolvedPath, encoding: .utf8)
+        let lexer = Lexer(source)
+        let parser = try Parser(lexer: lexer)
+        let ast = try parser.parseProgram()
+
+        let moduleDir = URL(fileURLWithPath: resolvedPath)
+            .deletingLastPathComponent().path
+        let moduleObj = ModuleObject(name: moduleName)
+        state.loadedModules[moduleName] = moduleObj
+
+        let moduleEnv = Environment.createModuleEnvironment(
+            sharing: state,
+            directory: moduleDir,
+            exportModule: moduleObj
+        )
+
+        do {
+            try moduleEnv.evalProgram(ast)
+        } catch {
+            state.loadedModules.removeValue(forKey: moduleName)
+            throw error
+        }
+
+        return moduleObj
     }
 
     private func evalFrom(target: String, listExpr: Expr, siteId: Int) throws -> RuntimeObject {
@@ -384,14 +661,14 @@ final class Environment {
         }
 
         let listId = ObjectIdentifier(listObj)
-        let currentIndex = rootEnv.fromCounters[listId] ?? 0
+        let currentIndex = state.fromCounters[listId] ?? 0
 
         if currentIndex < listObj.elements.count {
             try bindFromVariable(target, value: listObj.elements[currentIndex])
-            rootEnv.fromCounters[listId] = currentIndex + 1
+            state.fromCounters[listId] = currentIndex + 1
             return BoolObject(true)
         } else {
-            rootEnv.fromCounters[listId] = 0
+            state.fromCounters[listId] = 0
             if isInlineLiteral {
                 inlineFromLists.removeValue(forKey: siteId)
             }
@@ -472,6 +749,15 @@ final class Environment {
 
     private func evalMemberAccess(targetExpr: Expr, member: String) throws -> RuntimeObject {
         let target = try evalExpr(targetExpr)
+
+        if let module = target as? ModuleObject {
+            guard let value = module.exports[member] else {
+                throw AnyLangError.runtimeError(
+                    "Module '\(module.name)' has no attribute '\(member)'"
+                )
+            }
+            return value
+        }
 
         guard let instance = target as? StructInstance else {
             throw AnyLangError.runtimeError("'\(target.typeName)' object has no attribute '\(member)'")
@@ -670,6 +956,7 @@ final class Environment {
                 variableTypes.removeValue(forKey: name)
             }
             variables[name] = value
+            exportModule?.exports[name] = value
             return .normal
 
         case .assign(let target, let valueExpr):
@@ -715,6 +1002,15 @@ final class Environment {
                 defEnv: self
             )
             variables[name] = cls
+            exportModule?.exports[name] = cls
+            return .normal
+
+        case .importStmt(let moduleName, let alias):
+            let moduleObj = try loadModule(named: moduleName)
+            let bindingName = alias ?? moduleName
+            variableTypes.removeValue(forKey: bindingName)
+            variables[bindingName] = moduleObj
+            exportModule?.exports[bindingName] = moduleObj
             return .normal
 
         case .funcDecl(let owner, let name, let params, let body):
@@ -730,6 +1026,7 @@ final class Environment {
                 cls.methods[name] = fnObj
             } else {
                 variables[name] = fnObj
+                exportModule?.exports[name] = fnObj
             }
             return .normal
 

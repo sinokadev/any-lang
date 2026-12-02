@@ -1,0 +1,18 @@
+# geom.kep: 사용자 정의 .kep 모듈 예제
+import math
+
+struct Vec2 {
+    let x: int = 0
+    let y: int = 0
+}
+
+func Vec2::create(x: int, y: int) {
+    let v = Vec2()
+    v.x = x
+    v.y = y
+    return v
+}
+
+func Vec2::length(self: Vec2) {
+    return math.sqrt(self.x * self.x + self.y * self.y)
+}

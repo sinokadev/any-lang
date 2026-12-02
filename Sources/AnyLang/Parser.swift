@@ -339,6 +339,21 @@ final class Parser {
         return .funcDecl(owner: owner, name: funcName, params: params, body: body)
     }
 
+    private func parseImport() throws -> Stmt {
+        try getNextToken() // 'import' 소비
+        let moduleName = try parseIdentifier(role: "module name")
+        try getNextToken()
+
+        var alias: String? = nil
+        if nowToken.type == .liter && nowToken.value == "as" {
+            try getNextToken() // 'as' 소비
+            alias = try parseIdentifier(role: "module alias")
+            try getNextToken()
+        }
+
+        return .importStmt(moduleName: moduleName, alias: alias)
+    }
+
     private func parseReturn() throws -> Stmt {
         try getNextToken()
 
@@ -436,6 +451,8 @@ final class Parser {
                 return .statement(try parseStruct())
             case "func":
                 return .statement(try parseFunc())
+            case "import":
+                return .statement(try parseImport())
             case "return":
                 return .statement(try parseReturn())
             case "if":

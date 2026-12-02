@@ -203,5 +203,27 @@ let b = a
 b = 20
 print("immutable int pointer:", a, b)
 print("types:", type(a), type(p2), type(Player), type(Player::create))
-print("id(p2) == id(p3):", id(p2) == id(p3), "| id(p1) == id(p2):", id(p1) == id(p2))
-print("id(a), id(b):", id(a), id(b), "| id(T) == id(Player):", id(T) == id(Player))
+
+print("=== 7. Module System (import) ===")
+import builtins
+import math
+import math as m
+import sys
+import geom as g
+
+print("type(math):", type(math))
+print("math.sqrt(16):", math.sqrt(16), "| m.pi:", m.pi)
+print("id(math) == id(m) (cached):", builtins.id(math) == builtins.id(m))
+print("len([1, 2, 3]):", builtins.len([1, 2, 3]), "| len(name):", builtins.len(p2.name))
+print("id(p2) == id(p3):", builtins.id(p2) == builtins.id(p3), "| id(p1) == id(p2):", builtins.id(p1) == builtins.id(p2))
+print("id(a), id(b):", builtins.id(a), builtins.id(b), "| id(T) == id(Player):", builtins.id(T) == builtins.id(Player))
+print("sys:", sys.version, sys.platform, sys.argv)
+
+func inspect_module(mod: module) {
+    print("passed module:", mod, "| type:", type(mod))
+}
+let mod_ref: module = math
+inspect_module(mod_ref)
+
+let v: g.Vec2 = g.Vec2::create(3, 4)
+print("geom Vec2:", v, "| length:", v.length())

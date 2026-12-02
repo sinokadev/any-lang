@@ -6,12 +6,14 @@ import Glibc
 #endif
 
 func runFile(_ filename: String) throws {
-    let code = try String(contentsOfFile: filename, encoding: .utf8)
+    let fileURL = URL(fileURLWithPath: filename).standardizedFileURL
+    let code = try String(contentsOfFile: fileURL.path, encoding: .utf8)
     let lexer = Lexer(code)
     let parser = try Parser(lexer: lexer)
     let ast = try parser.parseProgram()
 
-    let env = Environment.createGlobal()
+    let scriptDir = fileURL.deletingLastPathComponent().path
+    let env = Environment.createGlobal(scriptDirectory: scriptDir)
     try env.evalProgram(ast)
 
     print(ast)

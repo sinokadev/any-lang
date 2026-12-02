@@ -86,6 +86,7 @@ enum Stmt: CustomStringConvertible {
     case memberAssign(object: Expr, member: String, value: Expr)
     case structDecl(name: String, fields: [StructFieldDecl])
     case funcDecl(owner: String?, name: String, params: [FuncParam], body: [Stmt])
+    case importStmt(moduleName: String, alias: String?)
     case returnStmt(expr: Expr?)
     case ifStmt(condition: Expr, thenBody: [Stmt], elseBody: [Stmt]?)
     case forStmt(condition: Expr, body: [Stmt])
@@ -107,6 +108,11 @@ enum Stmt: CustomStringConvertible {
         case .funcDecl(let owner, let name, let params, let body):
             let fullName = owner.map { "\($0)::\(name)" } ?? name
             return "Func(\(fullName)(\(params.map { $0.description }.joined(separator: ", "))) \(body))"
+        case .importStmt(let moduleName, let alias):
+            if let alias = alias {
+                return "Import(\(moduleName) as \(alias))"
+            }
+            return "Import(\(moduleName))"
         case .returnStmt(let expr):
             if let expr = expr {
                 return "Return(\(expr))"
