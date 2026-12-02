@@ -39,7 +39,7 @@ enum TokenType: String, Equatable {
     case gte = "GTE"      // >=
 }
 
-let keywords: Set<String> = ["let", "func", "return", "from", "in", "false", "true", "if", "else", "struct", "interface", "extends", "implements", "virtual", "override", "static", "import", "and", "or", "not", "break", "continue"]
+let keywords: Set<String> = ["let", "func", "return", "from", "in", "false", "true", "if", "else", "struct", "interface", "extends", "implements", "virtual", "override", "static", "import", "and", "or", "not", "break", "continue", "public", "protected", "private"]
 let builtInTypes: Set<String> = ["int", "str", "bool", "list", "func", "module"]
 
 struct Token: CustomStringConvertible, Equatable {

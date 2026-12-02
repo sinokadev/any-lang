@@ -17,6 +17,7 @@ final class ClassObject: RuntimeObject {
     let name: String
     let declaredFieldDecls: [StructFieldDecl]
     let declaredFieldTypes: [String: ClassObject]
+    let declaredFieldAccess: [String: AccessLevel]
     var methods: [String: [FunctionObject]] = [:]
     let parentClass: ClassObject?
     let interfaces: [ClassObject]
@@ -33,10 +34,15 @@ final class ClassObject: RuntimeObject {
         (parentClass?.fieldTypes ?? [:]).merging(declaredFieldTypes) { _, new in new }
     }
 
+    var fieldAccess: [String: AccessLevel] {
+        (parentClass?.fieldAccess ?? [:]).merging(declaredFieldAccess) { _, new in new }
+    }
+
     init(
         name: String,
         fieldDecls: [StructFieldDecl] = [],
         fieldTypes: [String: ClassObject] = [:],
+        fieldAccess: [String: AccessLevel] = [:],
         parentClass: ClassObject? = nil,
         interfaces: [ClassObject] = [],
         interfaceMethods: [MethodDecl] = [],
@@ -47,6 +53,7 @@ final class ClassObject: RuntimeObject {
         self.name = name
         self.declaredFieldDecls = fieldDecls
         self.declaredFieldTypes = fieldTypes
+        self.declaredFieldAccess = fieldAccess
         self.parentClass = parentClass
         self.interfaces = interfaces
         self.interfaceMethods = interfaceMethods
@@ -57,6 +64,11 @@ final class ClassObject: RuntimeObject {
 
     func resolveMethods(named name: String) -> [FunctionObject]? {
         methods[name] ?? parentClass?.resolveMethods(named: name)
+    }
+
+    func declaringClassForField(_ name: String) -> ClassObject? {
+        if declaredFieldAccess[name] != nil { return self }
+        return parentClass?.declaringClassForField(name)
     }
 
     func isSubclass(of expected: ClassObject) -> Bool {
@@ -156,12 +168,16 @@ final class FunctionObject: RuntimeObject {
     let kind: Kind
     let hasExplicitReceiver: Bool
     let isVirtual: Bool
+    let access: AccessLevel
+    var ownerClass: ClassObject?
 
-    init(name: String, kind: Kind, hasExplicitReceiver: Bool = false, isVirtual: Bool = false) {
+    init(name: String, kind: Kind, hasExplicitReceiver: Bool = false, isVirtual: Bool = false, access: AccessLevel = .public, ownerClass: ClassObject? = nil) {
         self.name = name
         self.kind = kind
         self.hasExplicitReceiver = hasExplicitReceiver
         self.isVirtual = isVirtual
+        self.access = access
+        self.ownerClass = ownerClass
     }
 
     var isInstanceMethod: Bool {
@@ -216,6 +232,8 @@ final class StructInstance: RuntimeObject {
     override var classObject: ClassObject { _classObject }
     override var description: String {
         let formatted = _classObject.fieldDecls.map { decl in
+            let access = _classObject.fieldAccess[decl.name] ?? .public
+            guard access == .public else { return "\(decl.name): <\(access.rawValue)>" }
             let valDesc = fields[decl.name]?.description ?? "None"
             return "\(decl.name): \(valDesc)"
         }.joined(separator: ", ")
@@ -525,6 +543,7 @@ final class Environment {
     private var inlineFromLists: [Int: ListObject] = [:]
     private var inlineFromSequences: [Int: StructInstance] = [:]
     private var exportModule: ModuleObject?
+    var accessingClass: ClassObject?
 
     init(
         parent: Environment? = nil,
@@ -535,6 +554,7 @@ final class Environment {
         let resolvedState = state ?? parent?.state ?? EvaluatorState()
         self.state = resolvedState
         self.currentDirectory = directory ?? parent?.currentDirectory ?? resolvedState.scriptDirectory
+        self.accessingClass = parent?.accessingClass
     }
 
     private static func registerPrelude(into env: Environment) {
@@ -591,6 +611,20 @@ final class Environment {
         return parent?.hasVariable(name) ?? false
     }
 
+    private func ensureAccess(_ level: AccessLevel, owner: ClassObject, member: String) throws {
+        guard canAccess(level, owner: owner) else {
+            throw AnyLangError.runtimeError("Cannot access \(level.rawValue) member '\(owner.name).\(member)'")
+        }
+    }
+
+    private func canAccess(_ level: AccessLevel, owner: ClassObject) -> Bool {
+        switch level {
+        case .public: return true
+        case .private: return accessingClass === owner
+        case .protected: return accessingClass?.isSubclass(of: owner) ?? false
+        }
+    }
+
     private func resolveType(_ typeExpr: Expr, in env: Environment) throws -> ClassObject {
         let typeObj = try env.evalExpr(typeExpr)
         guard let cls = typeObj as? ClassObject else {
@@ -604,6 +638,7 @@ final class Environment {
     private func validateType(_ value: RuntimeObject, expected: ClassObject, context: String) throws {
         let matches: Bool
         if expected.isInterface, let instance = value as? StructInstance {
+            try ensureInterfacesImplemented(instance.classObject)
             matches = instance.classObject.conforms(to: expected)
         } else if let instance = value as? StructInstance {
             matches = instance.classObject.isSubclass(of: expected)
@@ -670,7 +705,8 @@ final class Environment {
         requirement: MethodDecl,
         interfaceEnvironment: Environment
     ) throws -> Bool {
-        guard implementation.isInstanceMethod,
+        guard implementation.access == .public,
+              implementation.isInstanceMethod,
               case .user(let implementationParams, _, let implementationEnv) = implementation.kind else { return false }
         let params = Array(implementationParams.dropFirst())
         guard params.count == requirement.params.count else { return false }
@@ -693,6 +729,16 @@ final class Environment {
                     "Struct '\(cls.name)' does not implement '\(interface.name).\(requirement.name)'"
                 )
             }
+        }
+    }
+
+    private func ensureInterfacesImplemented(_ cls: ClassObject) throws {
+        var current: ClassObject? = cls
+        while let type = current {
+            for interface in type.interfaces {
+                try validateInterface(interface, implementedBy: cls)
+            }
+            current = type.parentClass
         }
     }
 
@@ -851,6 +897,7 @@ final class Environment {
             }
 
             let localEnv = Environment(parent: defEnv)
+            localEnv.accessingClass = fn.ownerClass ?? defEnv.accessingClass
             for (index, param) in params.enumerated() {
                 let arg: RuntimeObject
                 if index < args.count {
@@ -945,7 +992,8 @@ final class Environment {
     private func invokeClass(
         _ cls: ClassObject,
         args: [RuntimeObject],
-        constructing: Set<ObjectIdentifier> = []
+        constructing: Set<ObjectIdentifier> = [],
+        runInitializer: Bool = true
     ) throws -> RuntimeObject {
         if let nativeCtor = cls.nativeConstructor {
             return try nativeCtor(args)
@@ -958,6 +1006,8 @@ final class Environment {
         guard let defEnv = cls.defEnv else {
             throw AnyLangError.runtimeError("Type '\(cls.name)' cannot be instantiated directly")
         }
+
+        try ensureInterfacesImplemented(cls)
 
         let initializers = cls.resolveMethods(named: "init")
         let fieldArguments = initializers == nil ? args : []
@@ -990,7 +1040,7 @@ final class Environment {
         }
 
         let instance = StructInstance(classObject: cls, fields: fields)
-        if let initializers = initializers {
+        if runInitializer, let initializers = initializers {
             _ = try invokeOverload(initializers, args: [instance] + args)
         }
         return instance
@@ -1018,6 +1068,25 @@ final class Environment {
     private func evalMemberAccess(targetExpr: Expr, member: String) throws -> RuntimeObject {
         let target = try evalExpr(targetExpr)
 
+        if let cls = target as? ClassObject {
+            if let methods = cls.resolveMethods(named: member) {
+                let visible = methods.filter { method in
+                    guard let owner = method.ownerClass else { return true }
+                    return canAccess(method.access, owner: owner)
+                }
+                guard !visible.isEmpty else {
+                    throw AnyLangError.runtimeError("No accessible overload of '\(cls.name).\(member)'")
+                }
+                return FunctionGroupObject(overloads: visible)
+            }
+            if member == "create" {
+                return FunctionObject(name: "create", kind: .native { args in
+                    try self.invokeClass(cls, args: args)
+                })
+            }
+            throw AnyLangError.runtimeError("Class '\(cls.name)' has no member '\(member)'")
+        }
+
         if let module = target as? ModuleObject {
             guard let value = module.exports[member] else {
                 throw AnyLangError.runtimeError(
@@ -1032,15 +1101,26 @@ final class Environment {
         }
 
         if let fieldValue = instance.fields[member] {
+            if let owner = instance.classObject.declaringClassForField(member),
+               let level = owner.declaredFieldAccess[member] {
+                try ensureAccess(level, owner: owner, member: member)
+            }
             return fieldValue
         }
 
         if let methods = instance.classObject.resolveMethods(named: member) {
-            let isInstanceMethod = methods.first?.isInstanceMethod ?? false
-            if methods.contains(where: { $0.isInstanceMethod != isInstanceMethod }) {
+            let visible = methods.filter { method in
+                guard let owner = method.ownerClass else { return true }
+                return canAccess(method.access, owner: owner)
+            }
+            guard !visible.isEmpty else {
+                throw AnyLangError.runtimeError("No accessible overload of '\(instance.classObject.name).\(member)'")
+            }
+            let isInstanceMethod = visible.first?.isInstanceMethod ?? false
+            if visible.contains(where: { $0.isInstanceMethod != isInstanceMethod }) {
                 throw AnyLangError.runtimeError("Method overloads for '\(member)' mix static and instance receivers")
             }
-            return FunctionGroupObject(overloads: methods, receiver: isInstanceMethod ? instance : nil)
+            return FunctionGroupObject(overloads: visible, receiver: isInstanceMethod ? instance : nil)
         }
 
         throw AnyLangError.runtimeError(
@@ -1060,7 +1140,14 @@ final class Environment {
         guard let methods = cls.resolveMethods(named: member) else {
             throw AnyLangError.runtimeError("Class '\(cls.name)' has no member '\(member)'")
         }
-        return FunctionGroupObject(overloads: methods)
+        let visible = methods.filter { method in
+            guard let owner = method.ownerClass else { return true }
+            return canAccess(method.access, owner: owner)
+        }
+        guard !visible.isEmpty else {
+            throw AnyLangError.runtimeError("No accessible overload of '\(cls.name).\(member)'")
+        }
+        return FunctionGroupObject(overloads: visible)
     }
 
     private func invokeProtocol(_ instance: StructInstance, name: String, args: [RuntimeObject]) throws -> RuntimeObject? {
@@ -1146,6 +1233,10 @@ final class Environment {
             guard let instance = object as? StructInstance, instance.fields[member] != nil else {
                 throw AnyLangError.runtimeError("Cannot assign missing field '\(member)'")
             }
+            if let owner = instance.classObject.declaringClassForField(member),
+               let level = owner.declaredFieldAccess[member] {
+                try ensureAccess(level, owner: owner, member: member)
+            }
             if let expected = instance.classObject.fieldTypes[member] {
                 try validateType(value, expected: expected, context: "field '\(instance.classObject.name).\(member)'")
             }
@@ -1166,6 +1257,10 @@ final class Environment {
             let object = try evalExpr(objectExpr)
             guard let instance = object as? StructInstance, let value = instance.fields[member] else {
                 throw AnyLangError.runtimeError("Cannot read missing field '\(member)' for augmented assignment")
+            }
+            if let owner = instance.classObject.declaringClassForField(member),
+               let level = owner.declaredFieldAccess[member] {
+                try ensureAccess(level, owner: owner, member: member)
             }
             current = value
         case .subscriptAccess(let objectExpr, let indexExpr):
@@ -1283,6 +1378,28 @@ final class Environment {
             return try evalStaticAccess(targetExpr: targetExpr, member: member)
         case .call(let calleeExpr, let args):
             return try evalCall(calleeExpr: calleeExpr, argExprs: args)
+        case .structLiteral(let typeExpr, let fieldExprs):
+            guard let cls = try evalExpr(typeExpr) as? ClassObject, !cls.isInterface else {
+                throw AnyLangError.runtimeError("Named struct literal requires a struct type")
+            }
+            guard let instance = try invokeClass(cls, args: [], runInitializer: false) as? StructInstance else {
+                throw AnyLangError.runtimeError("Named struct literal requires a user-defined struct type")
+            }
+            for (name, valueExpr) in fieldExprs {
+                guard instance.fields[name] != nil else {
+                    throw AnyLangError.runtimeError("Struct '\(cls.name)' has no field '\(name)'")
+                }
+                if let owner = cls.declaringClassForField(name),
+                   let level = owner.declaredFieldAccess[name] {
+                    try ensureAccess(level, owner: owner, member: name)
+                }
+                let value = try evalExpr(valueExpr)
+                if let expected = cls.fieldTypes[name] {
+                    try validateType(value, expected: expected, context: "field '\(cls.name).\(name)'")
+                }
+                instance.fields[name] = value
+            }
+            return instance
         }
     }
 
@@ -1394,6 +1511,9 @@ final class Environment {
     func evalLine(_ stmt: Stmt) throws -> EvalControl {
         switch stmt {
         case .letStmt(let name, let typeExpr, let expr):
+            guard variables[name] == nil else {
+                throw AnyLangError.runtimeError("Variable '\(name)' is already defined in this scope")
+            }
             let value = try evalExpr(expr)
             if let typeExpr = typeExpr {
                 let expectedClass = try resolveType(typeExpr, in: self)
@@ -1425,6 +1545,10 @@ final class Environment {
                     "'\(instance.classObject.name)' instance has no field '\(member)'"
                 )
             }
+            if let owner = instance.classObject.declaringClassForField(member),
+               let level = owner.declaredFieldAccess[member] {
+                try ensureAccess(level, owner: owner, member: member)
+            }
             if let expectedClass = instance.classObject.fieldTypes[member] {
                 try validateType(
                     val,
@@ -1447,6 +1571,9 @@ final class Environment {
             return .normal
 
         case .interfaceDecl(let name, let methods):
+            guard variables[name] == nil else {
+                throw AnyLangError.runtimeError("Type '\(name)' is already defined in this scope")
+            }
             let interface = ClassObject(
                 name: name,
                 interfaceMethods: methods,
@@ -1457,7 +1584,10 @@ final class Environment {
             exportModule?.exports[name] = interface
             return .normal
 
-        case .structDecl(let name, let parentName, let interfaceNames, let fields, let methods):
+        case .structDecl(let name, let parentName, let interfaceNames, let fields):
+            guard variables[name] == nil else {
+                throw AnyLangError.runtimeError("Type '\(name)' is already defined in this scope")
+            }
             let parentClass: ClassObject?
             if let parentName = parentName {
                 guard let parent = try getVariable(parentName) as? ClassObject, !parent.isInterface else {
@@ -1466,6 +1596,13 @@ final class Environment {
                 parentClass = parent
             } else {
                 parentClass = nil
+            }
+
+            if let parentClass = parentClass {
+                let inheritedNames = Set(parentClass.fieldDecls.map(\.name))
+                if let duplicate = fields.first(where: { inheritedNames.contains($0.name) }) {
+                    throw AnyLangError.runtimeError("Field '\(duplicate.name)' redeclares an inherited field in '\(name)'")
+                }
             }
 
             var interfaces: [ClassObject] = []
@@ -1477,95 +1614,89 @@ final class Environment {
             }
 
             var fieldTypes: [String: ClassObject] = [:]
+            var fieldAccess: [String: AccessLevel] = [:]
             for field in fields {
                 if let typeExpr = field.typeExpr {
                     fieldTypes[field.name] = try resolveType(typeExpr, in: self)
                 }
+                fieldAccess[field.name] = field.access
             }
             let cls = ClassObject(
                 name: name,
                 fieldDecls: fields,
                 fieldTypes: fieldTypes,
+                fieldAccess: fieldAccess,
                 parentClass: parentClass,
                 interfaces: interfaces,
                 defEnv: self
             )
-            let previousBinding = variables[name]
-            let previousExport = exportModule?.exports[name]
             variables[name] = cls
             exportModule?.exports[name] = cls
-
-            do {
-                for method in methods {
-                    guard let body = method.body else {
-                        throw AnyLangError.runtimeError("Struct method '\(method.name)' must have a body")
-                    }
-                    if method.isStatic && (method.isVirtual || method.isOverride) {
-                        throw AnyLangError.runtimeError("Static method '\(method.name)' cannot be virtual or override")
-                    }
-                    if method.name == "init" && method.isStatic {
-                        throw AnyLangError.runtimeError("Constructor 'init' must be an instance method")
-                    }
-
-                    let function = FunctionObject(
-                        name: method.name,
-                        kind: .user(params: method.params, body: body, env: self),
-                        hasExplicitReceiver: !method.isStatic,
-                        isVirtual: method.isVirtual
-                    )
-                    let inherited = parentClass?.resolveMethods(named: method.name) ?? []
-                    let matchingInherited = try inherited.filter { try signaturesMatch(function, $0) }
-                    if method.isOverride {
-                        guard let overridden = matchingInherited.first(where: \.isVirtual) else {
-                            throw AnyLangError.runtimeError("'\(method.name)' does not override a virtual parent method")
-                        }
-                        var group = cls.methods[method.name] ?? inherited
-                        if let index = group.firstIndex(where: { $0 === overridden }) {
-                            group.remove(at: index)
-                        }
-                        cls.methods[method.name] = group
-                    } else if !matchingInherited.isEmpty {
-                        throw AnyLangError.runtimeError("Method '\(method.name)' must use 'override' to replace a parent method")
-                    }
-
-                    var group = cls.methods[method.name] ?? inherited
-                    if group.contains(where: { $0.isInstanceMethod != function.isInstanceMethod }) {
-                        throw AnyLangError.runtimeError("Overloads for '\(method.name)' must agree on static or instance dispatch")
-                    }
-                    for existing in group where existing !== function {
-                        if try signaturesMatch(function, existing) {
-                            throw AnyLangError.runtimeError("Duplicate method signature '\(method.name)'")
-                        }
-                    }
-                    group.append(function)
-                    cls.methods[method.name] = group
-                }
-
-                for interface in interfaces {
-                    try validateInterface(interface, implementedBy: cls)
-                }
-            } catch {
-                if let previousBinding = previousBinding { variables[name] = previousBinding }
-                else { variables.removeValue(forKey: name) }
-                if let previousExport = previousExport { exportModule?.exports[name] = previousExport }
-                else { exportModule?.exports.removeValue(forKey: name) }
-                throw error
-            }
             return .normal
 
         case .importStmt(let moduleName, let alias):
             let moduleObj = try loadModule(named: moduleName)
             let bindingName = alias ?? moduleName
-            variableTypes.removeValue(forKey: bindingName)
+            guard variables[bindingName] == nil else {
+                throw AnyLangError.runtimeError("Name '\(bindingName)' is already defined in this scope")
+            }
             variables[bindingName] = moduleObj
             exportModule?.exports[bindingName] = moduleObj
             return .normal
 
-        case .funcDecl(let name, let params, let body):
+        case .funcDecl(let owner, let name, let params, let body, let isVirtual, let isOverride, let hasReceiver, let access):
             let fnObj = FunctionObject(
                 name: name,
-                kind: .user(params: params, body: body, env: self)
+                kind: .user(params: params, body: body, env: self),
+                hasExplicitReceiver: hasReceiver,
+                isVirtual: isVirtual,
+                access: access
             )
+            if let owner = owner {
+                guard let cls = try getVariable(owner) as? ClassObject, !cls.isInterface else {
+                    throw AnyLangError.runtimeError("'\(owner)' is not a struct")
+                }
+                fnObj.ownerClass = cls
+                if name == "init" && !hasReceiver {
+                    throw AnyLangError.runtimeError("Constructor 'init' must take self as its first parameter")
+                }
+                let inherited = cls.parentClass?.resolveMethods(named: name) ?? []
+                let matchingInherited = try inherited.filter { try signaturesMatch(fnObj, $0) }
+                if isOverride {
+                    guard let overridden = matchingInherited.first(where: \.isVirtual) else {
+                        throw AnyLangError.runtimeError("'\(name)' does not override a virtual parent method")
+                    }
+                    var group = cls.methods[name] ?? inherited
+                    if let index = group.firstIndex(where: { $0 === overridden }) { group.remove(at: index) }
+                    cls.methods[name] = group
+                } else if !matchingInherited.isEmpty {
+                    throw AnyLangError.runtimeError("Method '\(name)' must use 'override' to replace a parent method")
+                }
+
+                var group = cls.methods[name] ?? inherited
+                if group.contains(where: { $0.isInstanceMethod != fnObj.isInstanceMethod }) {
+                    throw AnyLangError.runtimeError("Overloads for '\(name)' must agree on instance or static dispatch")
+                }
+                for existing in group where existing !== fnObj {
+                    if try signaturesMatch(fnObj, existing) {
+                        throw AnyLangError.runtimeError("Duplicate method signature '\(name)'")
+                    }
+                }
+                group.append(fnObj)
+                cls.methods[name] = group
+                return .normal
+            }
+            guard !isVirtual && !isOverride && !hasReceiver else {
+                throw AnyLangError.runtimeError("Method modifiers and receivers require a Class::name declaration")
+            }
+            guard access == .public else {
+                throw AnyLangError.runtimeError("Access modifiers on functions require a Class::name declaration")
+            }
+            if variables[name] == nil {
+                // First declaration reserves the name as a function overload set.
+            } else if !(variables[name] is FunctionObject) && !(variables[name] is FunctionGroupObject) {
+                throw AnyLangError.runtimeError("'\(name)' is already defined and is not a function")
+            }
             var overloads: [FunctionObject] = []
             if let existing = variables[name] as? FunctionObject {
                 overloads = [existing]

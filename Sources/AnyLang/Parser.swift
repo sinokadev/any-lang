@@ -70,7 +70,7 @@ final class Parser {
             return .sum
         case .star, .slash:
             return .product
-        case .lparen, .dot, .doubleColon, .lbracket:
+        case .lparen, .dot, .doubleColon, .lbracket, .lbrace:
             return .call
         default:
             return .lowest
@@ -175,7 +175,7 @@ final class Parser {
         return .list(elements)
     }
 
-    private func parseExpression(precedence: Precedence = .lowest) throws -> Expr {
+    private func parseExpression(precedence: Precedence = .lowest, allowStructLiteral: Bool = true) throws -> Expr {
         let token = nowToken
         var left: Expr
 
@@ -212,13 +212,14 @@ final class Parser {
         case .plus, .minus, .logicalNot:
             try getNextToken()
             let operandPrecedence: Precedence = token.value == "not" ? .logicalNot : .prefix
-            let operand = try parseExpression(precedence: operandPrecedence)
+            let operand = try parseExpression(precedence: operandPrecedence, allowStructLiteral: allowStructLiteral)
             left = .unary(op: token.value ?? "", operand: operand)
         default:
             throw AnyLangError.syntaxError("Unexpected token \(token.type.rawValue)")
         }
 
         while precedence < currentPrecedence() {
+            if nowToken.type == .lbrace && !allowStructLiteral { break }
             let opToken = nowToken
             let opPrec = currentPrecedence()
 
@@ -243,22 +244,58 @@ final class Parser {
                 }
                 try getNextToken()
                 left = .subscriptAccess(target: left, index: index)
+            case .lbrace:
+                switch left {
+                case .variable, .memberAccess, .staticAccess:
+                    left = try parseStructLiteral(type: left)
+                default:
+                    throw AnyLangError.syntaxError("A named struct literal must follow a type name")
+                }
             case .liter where opToken.value == "from":
                 guard case .variable(let targetName) = left else {
                     throw AnyLangError.syntaxError("Left operand of 'from' must be a variable")
                 }
                 try getNextToken()
-                let listExpr = try parseExpression(precedence: opPrec)
+                let listExpr = try parseExpression(precedence: opPrec, allowStructLiteral: allowStructLiteral)
                 nextFromSiteId += 1
                 left = .fromExpr(target: targetName, list: listExpr, id: nextFromSiteId)
             default:
                 try getNextToken()
-                let right = try parseExpression(precedence: opPrec)
+                let right = try parseExpression(precedence: opPrec, allowStructLiteral: allowStructLiteral)
                 left = .binary(op: opToken.value ?? "", left: left, right: right)
             }
         }
 
         return left
+    }
+
+    private func parseStructLiteral(type: Expr) throws -> Expr {
+        try getNextToken() // '{'
+        var fields: [(String, Expr)] = []
+        var names: Set<String> = []
+        try skipNewlines()
+        while nowToken.type != .rbrace {
+            let name = try parseIdentifier(role: "struct literal field")
+            guard names.insert(name).inserted else {
+                throw AnyLangError.syntaxError("Field '\(name)' appears more than once in struct literal")
+            }
+            try getNextToken()
+            guard nowToken.type == .colon else {
+                throw AnyLangError.syntaxError("Expected ':' after struct literal field '\(name)'")
+            }
+            try getNextToken()
+            fields.append((name, try parseExpression()))
+            if nowToken.type == .comma {
+                try getNextToken()
+                try skipNewlines()
+            } else if nowToken.type == .newline {
+                try skipNewlines()
+            } else if nowToken.type != .rbrace {
+                throw AnyLangError.syntaxError("Expected ',' or '}' in named struct literal")
+            }
+        }
+        try getNextToken()
+        return .structLiteral(type: type, fields: fields)
     }
 
     private func parseParameters() throws -> [FuncParam] {
@@ -267,10 +304,14 @@ final class Parser {
         }
         try getNextToken()
         var params: [FuncParam] = []
+        var parameterNames: Set<String> = []
         var sawDefault = false
         if nowToken.type != .rparen {
             while true {
                 let name = try parseIdentifier(role: "parameter name")
+                guard parameterNames.insert(name).inserted else {
+                    throw AnyLangError.syntaxError("Parameter '\(name)' appears more than once")
+                }
                 try getNextToken()
                 var typeExpr: Expr? = nil
                 if nowToken.type == .colon {
@@ -366,48 +407,36 @@ final class Parser {
         }
         try getNextToken()
         var fields: [StructFieldDecl] = []
-        var methods: [MethodDecl] = []
+        var fieldNames: Set<String> = []
         while true {
             try skipNewlines()
             if nowToken.type == .rbrace {
                 try getNextToken()
-                return .structDecl(name: structName, parent: parent, interfaces: interfaces, fields: fields, methods: methods)
+                return .structDecl(name: structName, parent: parent, interfaces: interfaces, fields: fields)
             }
             if nowToken.type == .eof { throw AnyLangError.syntaxError("Expected '}' after struct body") }
+            if nowToken.type == .liter && ["func", "virtual", "override", "static"].contains(nowToken.value ?? "") {
+                throw AnyLangError.syntaxError("Struct bodies contain fields only; define methods with 'func Class::name(...)' outside the struct")
+            }
 
-            var isStatic = false
-            var isVirtual = false
-            var isOverride = false
-            while nowToken.type == .liter {
-                switch nowToken.value {
-                case "static": isStatic = true
-                case "virtual": isVirtual = true
-                case "override": isOverride = true
-                default: break
-                }
-                guard ["static", "virtual", "override"].contains(nowToken.value ?? "") else { break }
+            var access: AccessLevel = .public
+            if nowToken.type == .liter, let level = AccessLevel(rawValue: nowToken.value ?? "") {
+                access = level
                 try getNextToken()
-            }
-            if nowToken.type == .liter && nowToken.value == "func" {
-                methods.append(try parseMethod(
-                    owner: structName,
-                    isInterface: false,
-                    isStatic: isStatic,
-                    isVirtual: isVirtual,
-                    isOverride: isOverride
-                ))
-                continue
-            }
-            if isStatic || isVirtual || isOverride {
-                throw AnyLangError.syntaxError("Method modifiers must precede a method declaration")
             }
 
             if nowToken.type == .liter && nowToken.value == "let" {
                 let fieldParts = try parseLetParts()
-                fields.append(StructFieldDecl(name: fieldParts.name, typeExpr: fieldParts.typeExpr, defaultExpr: fieldParts.expr))
+                guard fieldNames.insert(fieldParts.name).inserted else {
+                    throw AnyLangError.syntaxError("Field '\(fieldParts.name)' is already declared in struct '\(structName)'")
+                }
+                fields.append(StructFieldDecl(name: fieldParts.name, typeExpr: fieldParts.typeExpr, defaultExpr: fieldParts.expr, access: access))
                 continue
             }
             let fieldName = try parseIdentifier(role: "field name")
+            guard fieldNames.insert(fieldName).inserted else {
+                throw AnyLangError.syntaxError("Field '\(fieldName)' is already declared in struct '\(structName)'")
+            }
             try getNextToken()
             guard nowToken.type == .colon else { throw AnyLangError.syntaxError("Expected ':' and a type after field '\(fieldName)'") }
             try getNextToken()
@@ -417,7 +446,7 @@ final class Parser {
                 try getNextToken()
                 defaultExpr = try parseExpression()
             }
-            fields.append(StructFieldDecl(name: fieldName, typeExpr: fieldType, defaultExpr: defaultExpr))
+            fields.append(StructFieldDecl(name: fieldName, typeExpr: fieldType, defaultExpr: defaultExpr, access: access))
         }
     }
 
@@ -442,15 +471,51 @@ final class Parser {
         }
     }
 
-    private func parseFunc() throws -> Stmt {
+    private func parseFunc(isVirtual: Bool = false, isOverride: Bool = false, access: AccessLevel = .public) throws -> Stmt {
         try getNextToken()
-        let name = try parseIdentifier(role: "function name")
+        let firstName = try parseIdentifier(role: "function or owner name")
         try getNextToken()
-        let params = try parseParameters()
-        guard nowToken.type == .lbrace else {
-            throw AnyLangError.syntaxError("Expected '{' before function body; methods must be declared inside a struct")
+        var owner: String? = nil
+        var name = firstName
+        if nowToken.type == .doubleColon {
+            owner = firstName
+            try getNextToken()
+            name = try parseIdentifier(role: "method name")
+            try getNextToken()
         }
-        return .funcDecl(name: name, params: params, body: try parseBlock())
+        var params = try parseParameters()
+        var hasReceiver = false
+        if owner != nil, let first = params.first, first.name == "self" {
+            guard first.defaultExpr == nil else {
+                throw AnyLangError.syntaxError("Method receiver 'self' cannot have a default value")
+            }
+            if first.typeExpr == nil {
+                params[0] = FuncParam(name: "self", typeExpr: .variable(owner!), defaultExpr: nil)
+            }
+            hasReceiver = true
+        }
+        guard owner != nil || (!isVirtual && !isOverride) else {
+            throw AnyLangError.syntaxError("'virtual' and 'override' require a Class::method declaration")
+        }
+        guard !isVirtual || hasReceiver else {
+            throw AnyLangError.syntaxError("Only instance methods can be virtual")
+        }
+        guard !isOverride || hasReceiver else {
+            throw AnyLangError.syntaxError("Only instance methods can override a parent method")
+        }
+        guard nowToken.type == .lbrace else {
+            throw AnyLangError.syntaxError("Expected '{' before function body")
+        }
+        return .funcDecl(
+            owner: owner,
+            name: name,
+            params: params,
+            body: try parseBlock(),
+            isVirtual: isVirtual || isOverride,
+            isOverride: isOverride,
+            hasReceiver: hasReceiver,
+            access: access
+        )
     }
 
     private func parseImport() throws -> Stmt {
@@ -481,7 +546,7 @@ final class Parser {
 
     private func parseIf() throws -> Stmt {
         try getNextToken() // if 소비
-        let condition = try parseExpression()
+        let condition = try parseExpression(allowStructLiteral: false)
 
         let thenBody: [Stmt]
         if nowToken.type == .lbrace {
@@ -515,7 +580,7 @@ final class Parser {
 
     private func parseFor() throws -> Stmt {
         try getNextToken() // for 키워드 소비
-        let condition = try parseExpression()
+        let condition = try parseExpression(allowStructLiteral: false)
 
         guard nowToken.type == .lbrace else {
             throw AnyLangError.syntaxError("Expected '{' after for condition, got \(nowToken.type.rawValue)")
@@ -567,6 +632,21 @@ final class Parser {
                 return .statement(try parseInterface())
             case "func":
                 return .statement(try parseFunc())
+            case "virtual", "override", "public", "protected", "private":
+                var isVirtual = false
+                var isOverride = false
+                var access: AccessLevel = .public
+                while nowToken.type == .liter,
+                      ["virtual", "override", "public", "protected", "private"].contains(nowToken.value ?? "") {
+                    if nowToken.value == "virtual" { isVirtual = true }
+                    if nowToken.value == "override" { isOverride = true }
+                    if let level = AccessLevel(rawValue: nowToken.value ?? "") { access = level }
+                    try getNextToken()
+                }
+                guard nowToken.type == .liter && nowToken.value == "func" else {
+                    throw AnyLangError.syntaxError("Expected 'func' after method modifier")
+                }
+                return .statement(try parseFunc(isVirtual: isVirtual, isOverride: isOverride, access: access))
             case "import":
                 return .statement(try parseImport())
             case "return":

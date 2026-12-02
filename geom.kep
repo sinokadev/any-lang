@@ -2,17 +2,10 @@
 import math
 
 struct Vec2 {
-    let x: int = 0
-    let y: int = 0
+    x: int = 0
+    y: int = 0
+}
 
-    static func create(x: int, y: int) {
-        let v = Vec2()
-        v.x = x
-        v.y = y
-        return v
-    }
-
-    func length() {
-        return math.sqrt(self.x * self.x + self.y * self.y)
-    }
+func Vec2::length(self) {
+    return math.sqrt(self.x * self.x + self.y * self.y)
 }

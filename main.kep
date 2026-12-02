@@ -173,24 +173,24 @@ print("interleaved:", v1, v2, r3)
 
 print("=== 6. Struct, Type as Class, Pointer Model ===")
 struct Player {
-    let hp: int = 100
-    let name: str = "Unknown"
-    let items: list = []
+    hp: int = 100
+    name: str = "Unknown"
+    items: list = []
+}
 
-    func set_hp(hp: int) {
-        self.hp = hp
-    }
+func Player::set_hp(self, hp: int) {
+    self.hp = hp
+}
 
-    static func create(name: str) {
-        let p: Player = Player()
-        p.name = name
-        return p
-    }
+func Player::create(name: str) {
+    let p: Player = Player()
+    p.name = name
+    return p
 }
 
 let T = Player
-let p1: Player = T()
-let p2 = Player::create("Kim")
+let p1: Player = T.create()
+let p2 = Player.create("Kim")
 p2.set_hp(80)
 
 let p3 = p2
@@ -202,7 +202,7 @@ let a: int = 10
 let b = a
 b = 20
 print("immutable int pointer:", a, b)
-print("types:", type(a), type(p2), type(Player), type(Player::create))
+print("types:", type(a), type(p2), type(Player), type(Player.create))
 
 print("=== 7. Module System (import) ===")
 import builtins
@@ -225,5 +225,5 @@ func inspect_module(mod: module) {
 let mod_ref: module = math
 inspect_module(mod_ref)
 
-let v: g.Vec2 = g.Vec2::create(3, 4)
+let v: g.Vec2 = g.Vec2.create(3, 4)
 print("geom Vec2:", v, "| length:", v.length())
