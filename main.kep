@@ -1,6 +1,138 @@
-let x = 0
+# Any Lang 종합 예제: 정수론 유틸리티, 콜라츠 추측, 하노이의 탑
 
-for x < 5 {
-    print(x)
-    x = x + 1
+func abs_val(x) {
+    if x < 0 {
+        return -x
+    }
+    return x
 }
+
+# 정수 나눗셈 (a / b 의 몫, / 연산자는 실수를 반환하므로 반복 뺄셈 사용)
+func idiv(a, b) {
+    if b == 0 {
+        return 0
+    }
+    let q = 0
+    let rem = a
+    for rem >= b {
+        rem = rem - b
+        q = q + 1
+    }
+    return q
+}
+
+func mod(a, b) {
+    return a - idiv(a, b) * b
+}
+
+# 재귀를 이용한 최대공약수 (유클리드 호제법)
+func gcd(a, b) {
+    if b == 0 {
+        return abs_val(a)
+    }
+    return gcd(b, mod(a, b))
+}
+
+# 소수 판별
+func is_prime(n) {
+    if n < 2 {
+        return false
+    }
+    if n == 2 {
+        return true
+    }
+    if mod(n, 2) == 0 {
+        return false
+    }
+
+    let d = 3
+    for d * d <= n {
+        if mod(n, d) == 0 {
+            return false
+        }
+        d = d + 2
+    }
+    return true
+}
+
+# 콜라츠 추측: 1이 될 때까지의 단계 수와 최댓값 계산
+func collatz_info(start) {
+    let cur = start
+    let steps = 0
+    let peak = start
+
+    for cur != 1 {
+        if mod(cur, 2) == 0 {
+            cur = idiv(cur, 2)
+        } else {
+            cur = (3 * cur) + 1
+        }
+
+        if cur > peak {
+            peak = cur
+        }
+        steps = steps + 1
+    }
+
+    print("Collatz start =", start, "| steps =", steps, "| peak =", peak)
+    return steps
+}
+
+# 중첩 함수(렉시컬 스코프)를 활용한 범위 내 소수 탐색 및 피즈버즈 요약
+func analyze_range(limit) {
+    let tag = "[Range 1.."
+    let prime_count = 0
+
+    func format_header(n) {
+        return tag + "done]"
+    }
+
+    let i = 1
+    for i <= limit {
+        let p = is_prime(i)
+        if p {
+            prime_count = prime_count + 1
+        }
+
+        if mod(i, 15) == 0 {
+            print(i, "-> FizzBuzz (prime:", p, ")")
+        } else if mod(i, 3) == 0 {
+            print(i, "-> Fizz (prime:", p, ")")
+        } else if mod(i, 5) == 0 {
+            print(i, "-> Buzz (prime:", p, ")")
+        } else if p {
+            print(i, "-> Prime!")
+        }
+        i = i + 1
+    }
+
+    print(format_header(limit), "total primes:", prime_count)
+    return prime_count
+}
+
+# 재귀 하노이의 탑
+func hanoi(n, src, dst, aux) {
+    if n <= 0 {
+        return
+    }
+    hanoi(n - 1, src, aux, dst)
+    print("Move disk", n, ":", src + " -> " + dst)
+    hanoi(n - 1, aux, dst, src)
+}
+
+# --- 실행부 ---
+let n1 = 270
+let n2 = 192
+print("=== 1. GCD ===")
+print("gcd(" + "270, 192) =", gcd(n1, n2))
+print("gcd(48, 18) =", gcd(48, 18))
+
+print("=== 2. Range Analysis (1..20) ===")
+let found = analyze_range(20)
+
+print("=== 3. Collatz Conjecture ===")
+let s1 = collatz_info(6)
+let s2 = collatz_info(27)
+
+print("=== 4. Tower of Hanoi (3 disks) ===")
+hanoi(3, "A", "C", "B")

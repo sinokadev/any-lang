@@ -1,5 +1,15 @@
 from tokens import *
 
+def _is_number(val):
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
+def _values_equal(left, right):
+    if isinstance(left, bool) or isinstance(right, bool):
+        return type(left) is type(right) and left == right
+    return left == right
+
+
 class ReturnException(Exception):
     def __init__(self, value):
         self.value = value
@@ -32,12 +42,20 @@ class Environment:
         func_name = ast["name"]
         args = [self.eval_expr(arg) for arg in ast["args"]]
 
-        func = self.get_function(func_name)
+        func_entry = self.get_function(func_name)
 
-        if callable(func):
-            return func(*args)
+        if callable(func_entry):
+            return func_entry(*args)
 
-        local_env = Environment(parent=self)
+        func = func_entry["node"]
+        def_env = func_entry["env"]
+
+        if len(args) != len(func["params"]):
+            raise RuntimeError(
+                f"Function '{func_name}' expected {len(func['params'])} argument(s), got {len(args)}"
+            )
+
+        local_env = Environment(parent=def_env)
 
         for param, arg in zip(func["params"], args):
             local_env.variables[param] = arg
@@ -70,38 +88,58 @@ class Environment:
         elif t == "unary":
             op = ast["operator"]
             val = self.eval_expr(ast["operand"])
+            if not _is_number(val):
+                raise RuntimeError(f"Unsupported operand type for unary '{op}': {type(val).__name__}")
             if op == "+":
                 return +val
             elif op == "-":
                 return -val
+            raise RuntimeError(f"Unknown unary operator: {op}")
         elif t == "binary":
             left = self.eval_expr(ast["left"])
             right = self.eval_expr(ast["right"])
-            op = ast["operator"]
-            if op == "+":
-                return left + right
-            elif op == "-":
-                return left - right
-            elif op == "*":
-                return left * right
-            elif op == "/":
-                return left / right
-            elif op == "==":
-                return left == right
-            elif op == "!=":
-                return left != right
-            elif op == "<":
-                return left < right
-            elif op == ">":
-                return left > right
-            elif op == "<=":
-                return left <= right
-            elif op == ">=":
-                return left >= right
+            return self._eval_binary(ast["operator"], left, right)
         elif t == "call":
             return self.eval_call(ast)
         elif t == "bool":
             return ast["value"]
+        else:
+            raise RuntimeError(f"Unknown AST node type: {t}")
+
+    def _eval_binary(self, op, left, right):
+        if op == "==":
+            return _values_equal(left, right)
+        if op == "!=":
+            return not _values_equal(left, right)
+
+        both_num = _is_number(left) and _is_number(right)
+        both_str = isinstance(left, str) and isinstance(right, str)
+
+        if op == "+":
+            if both_num or both_str:
+                return left + right
+        elif op in ("-", "*", "/"):
+            if both_num:
+                if op == "/":
+                    if right == 0:
+                        raise RuntimeError("Division by zero")
+                    return left / right
+                return left - right if op == "-" else left * right
+        elif op in ("<", ">", "<=", ">="):
+            if both_num or both_str:
+                if op == "<":
+                    return left < right
+                if op == ">":
+                    return left > right
+                if op == "<=":
+                    return left <= right
+                return left >= right
+        else:
+            raise RuntimeError(f"Unknown binary operator: {op}")
+
+        raise RuntimeError(
+            f"Unsupported operand types for '{op}': {type(left).__name__} and {type(right).__name__}"
+        )
 
     def eval_assign(self, node):
         name = node["target"]
@@ -124,8 +162,8 @@ class Environment:
             self.eval_expr(node)
 
         elif t == "func":
-            # 함수 정의는 저장만
-            self.funcs[node["name"]] = node
+            # 함수 정의와 정의 시점의 환경(렉시컬 스코프)을 저장
+            self.funcs[node["name"]] = {"node": node, "env": self}
         
         elif t == "return":
             value = None
@@ -153,5 +191,8 @@ class Environment:
 
     
     def eval_program(self, ast_list):
-        for node in ast_list:
-            self.eval_line(node)
+        try:
+            for node in ast_list:
+                self.eval_line(node)
+        except ReturnException:
+            raise RuntimeError("'return' outside function")

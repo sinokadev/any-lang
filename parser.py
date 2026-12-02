@@ -68,18 +68,34 @@ class Parser:
 
 
     def parse_call(self, function_name):
-        self.get_next_token()
+        self.get_next_token()  # '(' 소비
         args = []
 
-        while self.now_token.type not in (RPAREN, EOF, NEWLINE):
-            arg = self.parse_expression()
-            args.append(arg)
+        while self.now_token.type == NEWLINE:
+            self.get_next_token()
 
-            if self.now_token.type == COMMA:
-                self.get_next_token()
+        if self.now_token.type != RPAREN:
+            while True:
+                if self.now_token.type == EOF:
+                    raise SyntaxError("Expected ')' in function call, got EOF")
 
+                arg = self.parse_expression()
+                args.append(arg)
 
-        self.get_next_token()
+                while self.now_token.type == NEWLINE:
+                    self.get_next_token()
+
+                if self.now_token.type == COMMA:
+                    self.get_next_token()
+                    while self.now_token.type == NEWLINE:
+                        self.get_next_token()
+                    continue
+                elif self.now_token.type == RPAREN:
+                    break
+                else:
+                    raise SyntaxError(f"Expected ',' or ')' in function call, got {self.now_token.type}")
+
+        self.get_next_token()  # ')' 소비
         return {"type": "call", "name": function_name, "args": args}
 
 
@@ -97,6 +113,9 @@ class Parser:
                 self.get_next_token()
                 left = {"type": "bool", "value": False}
 
+            elif token.value in KEYWORDS:
+                raise SyntaxError(f"Unexpected keyword '{token.value}'")
+
             else:
                 self.get_next_token()
                 if self.now_token.type == LPAREN:  # call
@@ -107,6 +126,12 @@ class Parser:
             self.get_next_token()
             left = {"type": "string", "value": token.value}
 
+        elif token.type == LPAREN:
+            self.get_next_token()
+            left = self.parse_expression()
+            if self.now_token.type != RPAREN:
+                raise SyntaxError(f"Expected ')', got {self.now_token.type}")
+            self.get_next_token()
 
         elif token.type in (PLUS, MINUS):  # unary prefix
             self.get_next_token()
@@ -117,8 +142,9 @@ class Parser:
         
         while precedence < self.current_precedence():
             token = self.now_token
+            op_prec = self.current_precedence()
             self.get_next_token()
-            right = self.parse_expression(self.current_precedence())
+            right = self.parse_expression(op_prec)
             left = {"type": "binary", "operator": token.value, "left": left, "right": right}
 
         return left
@@ -176,8 +202,8 @@ class Parser:
     def parse_return(self):
         self.get_next_token()
 
-        # return 다음이 줄 끝 or } 이면 값 없는 return
-        if self.now_token.type in (NEWLINE, RBRACE):
+        # return 다음이 줄 끝, } 또는 EOF 이면 값 없는 return
+        if self.now_token.type in (NEWLINE, RBRACE, EOF):
             return {"type": "return", "expr": None}
 
         expr = self.parse_expression()
@@ -191,25 +217,37 @@ class Parser:
         if self.now_token.type == LBRACE:
             then_body = self.parse_block()
         else:
-            then_body = [self.parse_line()]
+            stmt = self.parse_line()
+            if stmt in (None, "BLOCK_END"):
+                raise SyntaxError("Expected statement in if body")
+            then_body = [stmt]
 
         else_body = None
+
+        while self.now_token.type == NEWLINE:
+            self.get_next_token()
 
         # else 체크
         if self.now_token.type == LITER and self.now_token.value == "else":
             self.get_next_token()
 
+            while self.now_token.type == NEWLINE:
+                self.get_next_token()
+
             if self.now_token.type == LBRACE:
                 else_body = self.parse_block()
             else:
-                else_body = [self.parse_line()]
+                stmt = self.parse_line()
+                if stmt in (None, "BLOCK_END"):
+                    raise SyntaxError("Expected statement in else body")
+                else_body = [stmt]
 
-            return {
-                "type": "if",
-                "condition": condition,
-                "then": then_body,
-                "else": else_body
-            }
+        return {
+            "type": "if",
+            "condition": condition,
+            "then": then_body,
+            "else": else_body
+        }
 
     def parse_for(self):
         self.get_next_token()  # for 키워드 소비
@@ -243,8 +281,10 @@ class Parser:
             if stmt == "BLOCK_END":  # RBRACE 신호
                 break
 
-            if stmt is not None:
-                body.append(stmt)
+            if stmt is None:
+                raise SyntaxError("Expected '}', got EOF")
+
+            body.append(stmt)
 
         self.get_next_token()  # '}' 소비
         return body
@@ -285,6 +325,8 @@ class Parser:
             
             # let 아닌 기존 변수에 = 있을 때
             if self.next_token.type == ASSIGN:
+                if self.is_keyword():
+                    raise SyntaxError(f"Invalid variable name '{self.now_token.value}': keyword is not allowed.")
                 target_name = self.now_token.value
                 self.get_next_token()  # '=' 토큰 소비
                 self.get_next_token()  # '=' 다음 표현식 시작
@@ -309,6 +351,8 @@ class Parser:
             node = self.parse_line()
             if node is None:
                 break
+            if node == "BLOCK_END":
+                raise SyntaxError("Unexpected '}'")
             nodes.append(node)
         return nodes
 

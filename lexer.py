@@ -32,15 +32,17 @@ class Lexer:
     def str_lexing(self):
         self.read_text()
         string = ""
-        while self.reading and self.reading != "\"":
+        while self.reading is not None and self.reading != "\"":
             string += self.reading
             self.read_text()
+        if self.reading != "\"":
+            raise SyntaxError("Unterminated string literal")
         self.read_text()
         return Token(STR, string)
 
     def liter_lexing(self):
         liter = ""
-        while is_liter(self.reading):
+        while is_liter(self.reading) or is_number(self.reading):
             liter += self.reading
             self.read_text()
 
@@ -127,7 +129,7 @@ class Lexer:
             case "\n":
                 tok = Token(NEWLINE, self.reading)
             case "\"":
-                tok = self.str_lexing()
+                return self.str_lexing()
             case _:
                 if is_liter(self.reading):
                     return self.liter_lexing()
