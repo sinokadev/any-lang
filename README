@@ -9,7 +9,7 @@ ChatGPT랑 함깨 제작함.
 
 
 -----[Using]-----
-python3 main.py main.kep
+swift run any-lang main.kep
 
 
 -----[TODO List]-----
