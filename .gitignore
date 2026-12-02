@@ -1,4 +1,5 @@
 .build/
+.build-cli/
 .swiftpm/
 Package.resolved
 *.xcodeproj
