@@ -18,6 +18,8 @@ enum TokenType: String, Equatable {
     case comma = "COMMA"
     case lbrace = "LBRACE"
     case rbrace = "RBRACE"
+    case lbracket = "LBRACKET"
+    case rbracket = "RBRACKET"
 
     case eq = "EQ"        // ==
     case neq = "NEQ"      // !=
@@ -28,7 +30,7 @@ enum TokenType: String, Equatable {
 }
 
 let keywords: Set<String> = ["let", "func", "return", "from", "in", "false", "true", "if", "else"]
-let builtInTypes: Set<String> = ["int", "str", "bool"]
+let builtInTypes: Set<String> = ["int", "str", "bool", "list"]
 
 struct Token: CustomStringConvertible, Equatable {
     let type: TokenType

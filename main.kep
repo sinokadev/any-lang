@@ -136,3 +136,37 @@ let s2 = collatz_info(27)
 
 print("=== 4. Tower of Hanoi (3 disks) ===")
 hanoi(3, "A", "C", "B")
+
+print("=== 5. List & from ===")
+let nums = [10, 20, 30]
+print("list:", nums)
+for x from nums {
+    print("first pass:", x)
+}
+for x from nums {
+    print("second pass:", x)
+}
+for y from [1, 2, 3] {
+    print("inline:", y)
+}
+let ok1 = item from nums
+print("expr from:", ok1, item)
+if item from nums {
+    print("if from:", item)
+}
+
+print("=== 5-1. Edge Cases ===")
+for empty_item from [] {
+    print("should not print:", empty_item)
+}
+
+let ok3 = item from nums
+let ok4 = item from nums
+print("exhausted:", ok3, ok4)
+
+let a = [1, 2]
+let b = ["x", "y"]
+let r1 = v1 from a
+let r2 = v2 from b
+let r3 = v1 from a
+print("interleaved:", v1, v2, r3)

@@ -101,6 +101,10 @@ final class Lexer {
             tok = Token(.lbrace, "{")
         case "}":
             tok = Token(.rbrace, "}")
+        case "[":
+            tok = Token(.lbracket, "[")
+        case "]":
+            tok = Token(.rbracket, "]")
         case "=":
             if peekChar() == "=" {
                 readText()

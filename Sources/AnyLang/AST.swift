@@ -18,9 +18,11 @@ indirect enum Expr: CustomStringConvertible {
     case number(String)
     case string(String)
     case bool(Bool)
+    case list([Expr])
     case variable(String)
     case unary(op: String, operand: Expr)
     case binary(op: String, left: Expr, right: Expr)
+    case fromExpr(target: String, list: Expr, id: Int)
     case call(name: String, args: [Expr])
 
     var description: String {
@@ -31,12 +33,16 @@ indirect enum Expr: CustomStringConvertible {
             return "String(\(String(reflecting: v)))"
         case .bool(let v):
             return "Bool(\(v))"
+        case .list(let elements):
+            return "List(\(elements))"
         case .variable(let name):
             return "Var(\(name))"
         case .unary(let op, let operand):
             return "Unary(\(op), \(operand))"
         case .binary(let op, let left, let right):
             return "Binary(\(left) \(op) \(right))"
+        case .fromExpr(let target, let list, _):
+            return "From(\(target) from \(list))"
         case .call(let name, let args):
             return "Call(\(name), \(args))"
         }

@@ -4,9 +4,10 @@ enum Precedence: Int, Comparable {
     case lowest = 1
     case equals = 2      // ==, !=
     case lessGreater = 3 // <, >, <=, >=
-    case sum = 4         // +, -
-    case product = 5     // *, /
-    case prefix = 6
+    case fromOp = 4      // from
+    case sum = 5         // +, -
+    case product = 6     // *, /
+    case prefix = 7
 
     static func < (lhs: Precedence, rhs: Precedence) -> Bool {
         lhs.rawValue < rhs.rawValue
@@ -23,6 +24,7 @@ final class Parser {
     private let lexer: Lexer
     private var nowToken: Token = Token(.eof, nil)
     private var nextToken: Token = Token(.eof, nil)
+    private var nextFromSiteId: Int = 0
 
     init(lexer: Lexer) throws {
         self.lexer = lexer
@@ -54,6 +56,8 @@ final class Parser {
             return .equals
         case .lt, .gt, .lte, .gte:
             return .lessGreater
+        case .liter where nowToken.value == "from":
+            return .fromOp
         case .plus, .minus:
             return .sum
         case .star, .slash:
@@ -85,37 +89,59 @@ final class Parser {
         return .letStmt(name: name, expr: expression)
     }
 
-    private func parseCall(functionName: String) throws -> Expr {
-        try getNextToken() // '(' 소비
-        var args: [Expr] = []
-
+    private func parseCommaSeparatedExprs(
+        closing: TokenType,
+        closingSymbol: String,
+        context: String
+    ) throws -> [Expr] {
+        var items: [Expr] = []
         try skipNewlines()
 
-        if nowToken.type != .rparen {
+        if nowToken.type != closing {
             while true {
                 if nowToken.type == .eof {
-                    throw AnyLangError.syntaxError("Expected ')' in function call, got EOF")
+                    throw AnyLangError.syntaxError("Expected '\(closingSymbol)' in \(context), got EOF")
                 }
 
-                let arg = try parseExpression()
-                args.append(arg)
-
+                items.append(try parseExpression())
                 try skipNewlines()
 
                 if nowToken.type == .comma {
                     try getNextToken()
                     try skipNewlines()
                     continue
-                } else if nowToken.type == .rparen {
+                } else if nowToken.type == closing {
                     break
                 } else {
-                    throw AnyLangError.syntaxError("Expected ',' or ')' in function call, got \(nowToken.type.rawValue)")
+                    throw AnyLangError.syntaxError(
+                        "Expected ',' or '\(closingSymbol)' in \(context), got \(nowToken.type.rawValue)"
+                    )
                 }
             }
         }
 
-        try getNextToken() // ')' 소비
+        try getNextToken()
+        return items
+    }
+
+    private func parseCall(functionName: String) throws -> Expr {
+        try getNextToken() // '(' 소비
+        let args = try parseCommaSeparatedExprs(
+            closing: .rparen,
+            closingSymbol: ")",
+            context: "function call"
+        )
         return .call(name: functionName, args: args)
+    }
+
+    private func parseList() throws -> Expr {
+        try getNextToken() // '[' 소비
+        let elements = try parseCommaSeparatedExprs(
+            closing: .rbracket,
+            closingSymbol: "]",
+            context: "list literal"
+        )
+        return .list(elements)
     }
 
     private func parseExpression(precedence: Precedence = .lowest) throws -> Expr {
@@ -147,6 +173,8 @@ final class Parser {
         case .str:
             try getNextToken()
             left = .string(token.value ?? "")
+        case .lbracket:
+            left = try parseList()
         case .lparen:
             try getNextToken()
             left = try parseExpression()
@@ -165,9 +193,20 @@ final class Parser {
         while precedence < currentPrecedence() {
             let opToken = nowToken
             let opPrec = currentPrecedence()
-            try getNextToken()
-            let right = try parseExpression(precedence: opPrec)
-            left = .binary(op: opToken.value ?? "", left: left, right: right)
+
+            if opToken.type == .liter && opToken.value == "from" {
+                guard case .variable(let targetName) = left else {
+                    throw AnyLangError.syntaxError("Left operand of 'from' must be a variable")
+                }
+                try getNextToken()
+                let listExpr = try parseExpression(precedence: opPrec)
+                nextFromSiteId += 1
+                left = .fromExpr(target: targetName, list: listExpr, id: nextFromSiteId)
+            } else {
+                try getNextToken()
+                let right = try parseExpression(precedence: opPrec)
+                left = .binary(op: opToken.value ?? "", left: left, right: right)
+            }
         }
 
         return left

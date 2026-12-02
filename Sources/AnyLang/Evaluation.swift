@@ -1,10 +1,23 @@
 import Foundation
 
+final class ListObject: CustomStringConvertible {
+    var elements: [Value]
+
+    init(_ elements: [Value] = []) {
+        self.elements = elements
+    }
+
+    var description: String {
+        "[\(elements.map { $0.description }.joined(separator: ", "))]"
+    }
+}
+
 enum Value: CustomStringConvertible {
     case int(Int)
     case float(Double)
     case string(String)
     case bool(Bool)
+    case list(ListObject)
     case none
 
     var description: String {
@@ -17,6 +30,8 @@ enum Value: CustomStringConvertible {
             return v
         case .bool(let v):
             return v ? "true" : "false"
+        case .list(let listObj):
+            return listObj.description
         case .none:
             return "None"
         }
@@ -28,6 +43,7 @@ enum Value: CustomStringConvertible {
         case .float: return "float"
         case .string: return "str"
         case .bool: return "bool"
+        case .list: return "list"
         case .none: return "none"
         }
     }
@@ -38,6 +54,7 @@ enum Value: CustomStringConvertible {
         case .int(let i): return i != 0
         case .float(let d): return d != 0.0
         case .string(let s): return !s.isEmpty
+        case .list(let listObj): return !listObj.elements.isEmpty
         case .none: return false
         }
     }
@@ -65,6 +82,12 @@ final class Environment {
     var variables: [String: Value] = [:]
     var funcs: [String: StoredFunction] = [:]
     let parent: Environment?
+    private var fromCounters: [ObjectIdentifier: Int] = [:]
+    private var inlineFromLists: [Int: ListObject] = [:]
+
+    private var rootEnv: Environment {
+        parent?.rootEnv ?? self
+    }
 
     init(parent: Environment? = nil) {
         self.parent = parent
@@ -97,6 +120,63 @@ final class Environment {
             try parent.assignVariable(name, value: value)
         } else {
             throw AnyLangError.runtimeError("Cannot assign to undefined variable '\(name)'")
+        }
+    }
+
+    private func hasVariable(_ name: String) -> Bool {
+        if variables[name] != nil {
+            return true
+        }
+        return parent?.hasVariable(name) ?? false
+    }
+
+    private func bindFromVariable(_ name: String, value: Value) throws {
+        if hasVariable(name) {
+            try assignVariable(name, value: value)
+        } else {
+            variables[name] = value
+        }
+    }
+
+    private func evalFrom(target: String, listExpr: Expr, siteId: Int) throws -> Value {
+        let listObj: ListObject
+        let isInlineLiteral: Bool
+
+        if case .list = listExpr {
+            isInlineLiteral = true
+            if let cached = inlineFromLists[siteId] {
+                listObj = cached
+            } else {
+                guard case .list(let created) = try evalExpr(listExpr) else {
+                    throw AnyLangError.runtimeError("Expected list value")
+                }
+                inlineFromLists[siteId] = created
+                listObj = created
+            }
+        } else {
+            isInlineLiteral = false
+            let rhsValue = try evalExpr(listExpr)
+            guard case .list(let evaluated) = rhsValue else {
+                throw AnyLangError.runtimeError(
+                    "'from' requires a list on the right-hand side, got \(rhsValue.typeName)"
+                )
+            }
+            listObj = evaluated
+        }
+
+        let listId = ObjectIdentifier(listObj)
+        let currentIndex = rootEnv.fromCounters[listId] ?? 0
+
+        if currentIndex < listObj.elements.count {
+            try bindFromVariable(target, value: listObj.elements[currentIndex])
+            rootEnv.fromCounters[listId] = currentIndex + 1
+            return .bool(true)
+        } else {
+            rootEnv.fromCounters[listId] = 0
+            if isInlineLiteral {
+                inlineFromLists.removeValue(forKey: siteId)
+            }
+            return .bool(false)
         }
     }
 
@@ -137,6 +217,9 @@ final class Environment {
             return .string(value)
         case .bool(let value):
             return .bool(value)
+        case .list(let elementExprs):
+            let evaluated = try elementExprs.map { try evalExpr($0) }
+            return .list(ListObject(evaluated))
         case .variable(let name):
             if keywords.contains(name) {
                 throw AnyLangError.runtimeError("Invalid variable name '\(name)': reserved keyword")
@@ -159,6 +242,8 @@ final class Environment {
             let left = try evalExpr(leftExpr)
             let right = try evalExpr(rightExpr)
             return try evalBinary(op: op, left: left, right: right)
+        case .fromExpr(let target, let listExpr, let siteId):
+            return try evalFrom(target: target, listExpr: listExpr, siteId: siteId)
         case .call(let name, let args):
             return try evalCall(name: name, argExprs: args)
         }
@@ -180,6 +265,9 @@ final class Environment {
             return a == b
         case (.string(let a), .string(let b)):
             return a == b
+        case (.list(let a), .list(let b)):
+            guard a.elements.count == b.elements.count else { return false }
+            return zip(a.elements, b.elements).allSatisfy { valuesEqual($0, $1) }
         case (.none, .none):
             return true
         default:
