@@ -16,6 +16,9 @@ enum TokenType: String, Equatable {
     case number = "NUMBER"
     case newline = "NEWLINE"
     case comma = "COMMA"
+    case colon = "COLON"
+    case doubleColon = "DOUBLE_COLON"
+    case dot = "DOT"
     case lbrace = "LBRACE"
     case rbrace = "RBRACE"
     case lbracket = "LBRACKET"
@@ -29,8 +32,8 @@ enum TokenType: String, Equatable {
     case gte = "GTE"      // >=
 }
 
-let keywords: Set<String> = ["let", "func", "return", "from", "in", "false", "true", "if", "else"]
-let builtInTypes: Set<String> = ["int", "str", "bool", "list"]
+let keywords: Set<String> = ["let", "func", "return", "from", "in", "false", "true", "if", "else", "struct"]
+let builtInTypes: Set<String> = ["int", "str", "bool", "list", "func"]
 
 struct Token: CustomStringConvertible, Equatable {
     let type: TokenType

@@ -5,20 +5,13 @@ import Darwin
 import Glibc
 #endif
 
-func anyPrint(_ args: [Value]) -> Value {
-    let output = args.map { $0.description }.joined(separator: " ")
-    print(output)
-    return .none
-}
-
 func runFile(_ filename: String) throws {
     let code = try String(contentsOfFile: filename, encoding: .utf8)
     let lexer = Lexer(code)
     let parser = try Parser(lexer: lexer)
     let ast = try parser.parseProgram()
 
-    let env = Environment()
-    env.funcs["print"] = .native(anyPrint)
+    let env = Environment.createGlobal()
     try env.evalProgram(ast)
 
     print(ast)

@@ -14,6 +14,31 @@ enum AnyLangError: Error, CustomStringConvertible {
     }
 }
 
+struct FuncParam: CustomStringConvertible {
+    let name: String
+    let typeExpr: Expr?
+
+    var description: String {
+        if let typeExpr = typeExpr {
+            return "\(name): \(typeExpr)"
+        }
+        return name
+    }
+}
+
+struct StructFieldDecl: CustomStringConvertible {
+    let name: String
+    let typeExpr: Expr?
+    let defaultExpr: Expr
+
+    var description: String {
+        if let typeExpr = typeExpr {
+            return "let \(name): \(typeExpr) = \(defaultExpr)"
+        }
+        return "let \(name) = \(defaultExpr)"
+    }
+}
+
 indirect enum Expr: CustomStringConvertible {
     case number(String)
     case string(String)
@@ -23,7 +48,9 @@ indirect enum Expr: CustomStringConvertible {
     case unary(op: String, operand: Expr)
     case binary(op: String, left: Expr, right: Expr)
     case fromExpr(target: String, list: Expr, id: Int)
-    case call(name: String, args: [Expr])
+    case memberAccess(target: Expr, member: String)
+    case staticAccess(target: Expr, member: String)
+    case call(callee: Expr, args: [Expr])
 
     var description: String {
         switch self {
@@ -43,16 +70,22 @@ indirect enum Expr: CustomStringConvertible {
             return "Binary(\(left) \(op) \(right))"
         case .fromExpr(let target, let list, _):
             return "From(\(target) from \(list))"
-        case .call(let name, let args):
-            return "Call(\(name), \(args))"
+        case .memberAccess(let target, let member):
+            return "Member(\(target).\(member))"
+        case .staticAccess(let target, let member):
+            return "Static(\(target)::\(member))"
+        case .call(let callee, let args):
+            return "Call(\(callee), \(args))"
         }
     }
 }
 
 enum Stmt: CustomStringConvertible {
-    case letStmt(name: String, expr: Expr)
+    case letStmt(name: String, typeExpr: Expr?, expr: Expr)
     case assign(target: String, value: Expr)
-    case funcDecl(name: String, params: [String], body: [Stmt])
+    case memberAssign(object: Expr, member: String, value: Expr)
+    case structDecl(name: String, fields: [StructFieldDecl])
+    case funcDecl(owner: String?, name: String, params: [FuncParam], body: [Stmt])
     case returnStmt(expr: Expr?)
     case ifStmt(condition: Expr, thenBody: [Stmt], elseBody: [Stmt]?)
     case forStmt(condition: Expr, body: [Stmt])
@@ -60,12 +93,20 @@ enum Stmt: CustomStringConvertible {
 
     var description: String {
         switch self {
-        case .letStmt(let name, let expr):
+        case .letStmt(let name, let typeExpr, let expr):
+            if let typeExpr = typeExpr {
+                return "Let(\(name): \(typeExpr) = \(expr))"
+            }
             return "Let(\(name) = \(expr))"
         case .assign(let target, let value):
             return "Assign(\(target) = \(value))"
-        case .funcDecl(let name, let params, let body):
-            return "Func(\(name)(\(params.joined(separator: ", "))) \(body))"
+        case .memberAssign(let object, let member, let value):
+            return "MemberAssign(\(object).\(member) = \(value))"
+        case .structDecl(let name, let fields):
+            return "Struct(\(name) \(fields))"
+        case .funcDecl(let owner, let name, let params, let body):
+            let fullName = owner.map { "\($0)::\(name)" } ?? name
+            return "Func(\(fullName)(\(params.map { $0.description }.joined(separator: ", "))) \(body))"
         case .returnStmt(let expr):
             if let expr = expr {
                 return "Return(\(expr))"

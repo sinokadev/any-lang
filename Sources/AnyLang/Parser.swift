@@ -7,7 +7,8 @@ enum Precedence: Int, Comparable {
     case fromOp = 4      // from
     case sum = 5         // +, -
     case product = 6     // *, /
-    case prefix = 7
+    case prefix = 7      // -x, +x
+    case call = 8        // x(), x.y, x::y
 
     static func < (lhs: Precedence, rhs: Precedence) -> Bool {
         lhs.rawValue < rhs.rawValue
@@ -62,31 +63,54 @@ final class Parser {
             return .sum
         case .star, .slash:
             return .product
+        case .lparen, .dot, .doubleColon:
+            return .call
         default:
             return .lowest
         }
     }
 
-    private func parseLet() throws -> Stmt {
-        // 변수 이름
-        try getNextToken()
+    private func parseIdentifier(role: String) throws -> String {
         guard nowToken.type == .liter, let name = nowToken.value else {
-            throw AnyLangError.syntaxError("Unexpected token \(nowToken.type.rawValue)")
+            throw AnyLangError.syntaxError("Expected \(role), got \(nowToken.type.rawValue)")
         }
         if isKeyword() {
-            throw AnyLangError.syntaxError("Invalid variable name: keyword is not allowed.")
+            throw AnyLangError.syntaxError("Invalid \(role) '\(name)': keyword is not allowed.")
+        }
+        return name
+    }
+
+    private func parseTypeAnnotation() throws -> Expr {
+        if nowToken.type == .liter && nowToken.value == "func" {
+            try getNextToken()
+            return .variable("func")
+        }
+        return try parseExpression()
+    }
+
+    private func parseLetParts() throws -> (name: String, typeExpr: Expr?, expr: Expr) {
+        try getNextToken() // 'let' 소비
+        let name = try parseIdentifier(role: "variable name")
+
+        try getNextToken()
+        var typeExpr: Expr? = nil
+        if nowToken.type == .colon {
+            try getNextToken() // ':' 소비
+            typeExpr = try parseTypeAnnotation()
         }
 
-        // ASSIGN 확인
-        try getNextToken()
         guard nowToken.type == .assign else {
-            throw AnyLangError.syntaxError("Expected '=' after variable name")
+            throw AnyLangError.syntaxError("Expected '=' after variable declaration")
         }
 
-        // 표현식
-        try getNextToken()
+        try getNextToken() // '=' 소비
         let expression = try parseExpression()
-        return .letStmt(name: name, expr: expression)
+        return (name: name, typeExpr: typeExpr, expr: expression)
+    }
+
+    private func parseLet() throws -> Stmt {
+        let parts = try parseLetParts()
+        return .letStmt(name: parts.name, typeExpr: parts.typeExpr, expr: parts.expr)
     }
 
     private func parseCommaSeparatedExprs(
@@ -124,14 +148,14 @@ final class Parser {
         return items
     }
 
-    private func parseCall(functionName: String) throws -> Expr {
+    private func parseCall(callee: Expr) throws -> Expr {
         try getNextToken() // '(' 소비
         let args = try parseCommaSeparatedExprs(
             closing: .rparen,
             closingSymbol: ")",
             context: "function call"
         )
-        return .call(name: functionName, args: args)
+        return .call(callee: callee, args: args)
     }
 
     private func parseList() throws -> Expr {
@@ -164,11 +188,7 @@ final class Parser {
                 throw AnyLangError.syntaxError("Unexpected keyword '\(val)'")
             } else {
                 try getNextToken()
-                if nowToken.type == .lparen {
-                    left = try parseCall(functionName: val)
-                } else {
-                    left = .variable(val)
-                }
+                left = .variable(val)
             }
         case .str:
             try getNextToken()
@@ -194,7 +214,20 @@ final class Parser {
             let opToken = nowToken
             let opPrec = currentPrecedence()
 
-            if opToken.type == .liter && opToken.value == "from" {
+            switch opToken.type {
+            case .lparen:
+                left = try parseCall(callee: left)
+            case .dot:
+                try getNextToken() // '.' 소비
+                let member = try parseIdentifier(role: "member name")
+                try getNextToken()
+                left = .memberAccess(target: left, member: member)
+            case .doubleColon:
+                try getNextToken() // '::' 소비
+                let member = try parseIdentifier(role: "static member name")
+                try getNextToken()
+                left = .staticAccess(target: left, member: member)
+            case .liter where opToken.value == "from":
                 guard case .variable(let targetName) = left else {
                     throw AnyLangError.syntaxError("Left operand of 'from' must be a variable")
                 }
@@ -202,7 +235,7 @@ final class Parser {
                 let listExpr = try parseExpression(precedence: opPrec)
                 nextFromSiteId += 1
                 left = .fromExpr(target: targetName, list: listExpr, id: nextFromSiteId)
-            } else {
+            default:
                 try getNextToken()
                 let right = try parseExpression(precedence: opPrec)
                 left = .binary(op: opToken.value ?? "", left: left, right: right)
@@ -212,36 +245,78 @@ final class Parser {
         return left
     }
 
+    private func parseStruct() throws -> Stmt {
+        try getNextToken() // 'struct' 소비
+        let structName = try parseIdentifier(role: "struct name")
+
+        try getNextToken()
+        guard nowToken.type == .lbrace else {
+            throw AnyLangError.syntaxError("Expected '{' after struct name, got \(nowToken.type.rawValue)")
+        }
+
+        try getNextToken() // '{' 소비
+        var fields: [StructFieldDecl] = []
+
+        while true {
+            try skipNewlines()
+
+            if nowToken.type == .rbrace {
+                try getNextToken() // '}' 소비
+                return .structDecl(name: structName, fields: fields)
+            }
+            if nowToken.type == .eof {
+                throw AnyLangError.syntaxError("Expected '}', got EOF")
+            }
+
+            guard nowToken.type == .liter, nowToken.value == "let" else {
+                throw AnyLangError.syntaxError("Only 'let' field declarations are allowed inside struct")
+            }
+
+            let fieldParts = try parseLetParts()
+            fields.append(
+                StructFieldDecl(
+                    name: fieldParts.name,
+                    typeExpr: fieldParts.typeExpr,
+                    defaultExpr: fieldParts.expr
+                )
+            )
+        }
+    }
+
     private func parseFunc() throws -> Stmt {
+        try getNextToken() // 'func' 소비
+
+        let firstName = try parseIdentifier(role: "function name")
         try getNextToken()
 
-        guard nowToken.type == .liter, let funcName = nowToken.value else {
-            throw AnyLangError.syntaxError("Expected function name")
-        }
-        if isKeyword() {
-            throw AnyLangError.syntaxError("Invalid function name: keyword is not allowed.")
+        var owner: String? = nil
+        var funcName = firstName
+        if nowToken.type == .doubleColon {
+            try getNextToken() // '::' 소비
+            owner = firstName
+            funcName = try parseIdentifier(role: "method name")
+            try getNextToken()
         }
 
-        var params: [String] = []
-
-        try getNextToken()
         guard nowToken.type == .lparen else {
             throw AnyLangError.syntaxError("Unexpected token \(nowToken.type.rawValue)")
         }
 
-        try getNextToken() // RPAREN or LITER
+        try getNextToken() // '(' 소비
+        var params: [FuncParam] = []
 
         if nowToken.type != .rparen {
             while true {
-                guard nowToken.type == .liter, let paramName = nowToken.value else {
-                    throw AnyLangError.syntaxError("Unexpected token \(nowToken.type.rawValue)")
-                }
-                if isKeyword() {
-                    throw AnyLangError.syntaxError("Invalid parameter name: keyword is not allowed.")
+                let paramName = try parseIdentifier(role: "parameter name")
+                try getNextToken()
+
+                var typeExpr: Expr? = nil
+                if nowToken.type == .colon {
+                    try getNextToken() // ':' 소비
+                    typeExpr = try parseTypeAnnotation()
                 }
 
-                params.append(paramName)
-                try getNextToken()
+                params.append(FuncParam(name: paramName, typeExpr: typeExpr))
 
                 if nowToken.type == .comma {
                     try getNextToken()
@@ -254,14 +329,14 @@ final class Parser {
             }
         }
 
-        try getNextToken() // RPAREN 소비
+        try getNextToken() // ')' 소비
 
         guard nowToken.type == .lbrace else {
             throw AnyLangError.syntaxError("Unexpected token \(nowToken.type.rawValue)")
         }
 
         let body = try parseBlock()
-        return .funcDecl(name: funcName, params: params, body: body)
+        return .funcDecl(owner: owner, name: funcName, params: params, body: body)
     }
 
     private func parseReturn() throws -> Stmt {
@@ -357,6 +432,8 @@ final class Parser {
             switch val {
             case "let":
                 return .statement(try parseLet())
+            case "struct":
+                return .statement(try parseStruct())
             case "func":
                 return .statement(try parseFunc())
             case "return":
@@ -368,19 +445,27 @@ final class Parser {
             default:
                 break
             }
+        }
 
-            if nextToken.type == .assign {
-                if isKeyword() {
-                    throw AnyLangError.syntaxError("Invalid variable name '\(val)': keyword is not allowed.")
+        let lhs = try parseExpression()
+        if nowToken.type == .assign {
+            try getNextToken() // '=' 소비
+            let valueExpr = try parseExpression()
+
+            switch lhs {
+            case .variable(let name):
+                if keywords.contains(name) {
+                    throw AnyLangError.syntaxError("Invalid variable name '\(name)': keyword is not allowed.")
                 }
-                try getNextToken() // '=' 토큰 소비
-                try getNextToken() // '=' 다음 표현식 시작
-                let valueExpr = try parseExpression()
-                return .statement(.assign(target: val, value: valueExpr))
+                return .statement(.assign(target: name, value: valueExpr))
+            case .memberAccess(let object, let member):
+                return .statement(.memberAssign(object: object, member: member, value: valueExpr))
+            default:
+                throw AnyLangError.syntaxError("Invalid assignment target")
             }
         }
 
-        return .statement(.exprStmt(try parseExpression()))
+        return .statement(.exprStmt(lhs))
     }
 
     func parseProgram() throws -> [Stmt] {

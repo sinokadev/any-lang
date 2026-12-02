@@ -143,6 +143,15 @@ final class Lexer {
             tok = Token(.slash, "/")
         case ",":
             tok = Token(.comma, ",")
+        case ".":
+            tok = Token(.dot, ".")
+        case ":":
+            if peekChar() == ":" {
+                readText()
+                tok = Token(.doubleColon, "::")
+            } else {
+                tok = Token(.colon, ":")
+            }
         case "\n":
             tok = Token(.newline, "\n")
         case "\"":

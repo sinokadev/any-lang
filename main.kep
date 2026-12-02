@@ -170,3 +170,38 @@ let r1 = v1 from a
 let r2 = v2 from b
 let r3 = v1 from a
 print("interleaved:", v1, v2, r3)
+
+print("=== 6. Struct, Type as Class, Pointer Model ===")
+struct Player {
+    let hp: int = 100
+    let name: str = "Unknown"
+    let items: list = []
+}
+
+func Player::set_hp(self: Player, hp: int) {
+    self.hp = hp
+}
+
+func Player::create(name: str) {
+    let p: Player = Player()
+    p.name = name
+    return p
+}
+
+let T = Player
+let p1: Player = T()
+let p2 = Player::create("Kim")
+p2.set_hp(80)
+
+let p3 = p2
+p3.hp = 50
+print("p1:", p1.name, p1.hp)
+print("p2 & p3 shared:", p2.name, p2.hp, p3.hp)
+
+let a: int = 10
+let b = a
+b = 20
+print("immutable int pointer:", a, b)
+print("types:", type(a), type(p2), type(Player), type(Player::create))
+print("id(p2) == id(p3):", id(p2) == id(p3), "| id(p1) == id(p2):", id(p1) == id(p2))
+print("id(a), id(b):", id(a), id(b), "| id(T) == id(Player):", id(T) == id(Player))
