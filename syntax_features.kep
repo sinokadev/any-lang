@@ -3,12 +3,16 @@ let ratio = 3.14159
 let tiny = 1.25e-3
 let leading_fraction = .5
 
+func add(a: int, b: int = 5) {
+    return a + b
+}
+
 # Supported escapes: newline, carriage return, tab, NUL, slash, and quote.
 print("escaped line one\nline two\t\"quoted\"\\")
 
 # Both keyword and symbolic logical operators are accepted.
 if ratio > 3 and not false && true {
-    print("logical condition passed", tiny, leading_fraction)
+    print("logical condition passed", tiny, leading_fraction, add(2), add(2, 8))
 }
 
 # for-condition loops support break and continue.

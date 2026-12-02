@@ -176,16 +176,16 @@ struct Player {
     let hp: int = 100
     let name: str = "Unknown"
     let items: list = []
-}
 
-func Player::set_hp(self: Player, hp: int) {
-    self.hp = hp
-}
+    func set_hp(hp: int) {
+        self.hp = hp
+    }
 
-func Player::create(name: str) {
-    let p: Player = Player()
-    p.name = name
-    return p
+    static func create(name: str) {
+        let p: Player = Player()
+        p.name = name
+        return p
+    }
 }
 
 let T = Player

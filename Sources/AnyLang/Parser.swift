@@ -261,44 +261,155 @@ final class Parser {
         return left
     }
 
-    private func parseStruct() throws -> Stmt {
-        try getNextToken() // 'struct' 소비
-        let structName = try parseIdentifier(role: "struct name")
-
+    private func parseParameters() throws -> [FuncParam] {
+        guard nowToken.type == .lparen else {
+            throw AnyLangError.syntaxError("Expected '(' before parameter list")
+        }
         try getNextToken()
-        guard nowToken.type == .lbrace else {
-            throw AnyLangError.syntaxError("Expected '{' after struct name, got \(nowToken.type.rawValue)")
+        var params: [FuncParam] = []
+        var sawDefault = false
+        if nowToken.type != .rparen {
+            while true {
+                let name = try parseIdentifier(role: "parameter name")
+                try getNextToken()
+                var typeExpr: Expr? = nil
+                if nowToken.type == .colon {
+                    try getNextToken()
+                    typeExpr = try parseTypeAnnotation()
+                }
+                var defaultExpr: Expr? = nil
+                if nowToken.type == .assign {
+                    try getNextToken()
+                    defaultExpr = try parseExpression()
+                    sawDefault = true
+                } else if sawDefault {
+                    throw AnyLangError.syntaxError("Required parameter '\(name)' cannot follow a default parameter")
+                }
+                params.append(FuncParam(name: name, typeExpr: typeExpr, defaultExpr: defaultExpr))
+                if nowToken.type == .comma {
+                    try getNextToken()
+                    continue
+                }
+                guard nowToken.type == .rparen else {
+                    throw AnyLangError.syntaxError("Expected ',' or ')' in parameter list")
+                }
+                break
+            }
+        }
+        try getNextToken()
+        return params
+    }
+
+    private func parseMethod(
+        owner: String,
+        isInterface: Bool,
+        isStatic: Bool,
+        isVirtual: Bool,
+        isOverride: Bool
+    ) throws -> MethodDecl {
+        guard nowToken.type == .liter, nowToken.value == "func" else {
+            throw AnyLangError.syntaxError("Expected 'func' after method modifier")
+        }
+        try getNextToken()
+        let name = try parseIdentifier(role: "method name")
+        try getNextToken()
+        var params = try parseParameters()
+        if !isStatic && !isInterface {
+            params.insert(FuncParam(name: "self", typeExpr: .variable(owner), defaultExpr: nil), at: 0)
         }
 
-        try getNextToken() // '{' 소비
-        var fields: [StructFieldDecl] = []
+        if isInterface {
+            guard params.allSatisfy({ $0.typeExpr != nil }) else {
+                throw AnyLangError.syntaxError("Interface method parameters must declare types")
+            }
+            guard nowToken.type == .newline || nowToken.type == .rbrace else {
+                throw AnyLangError.syntaxError("Interface methods declare a signature and do not have a body")
+            }
+            return MethodDecl(name: name, params: params, body: nil, isStatic: false, isVirtual: true, isOverride: false)
+        }
+        guard nowToken.type == .lbrace else {
+            throw AnyLangError.syntaxError("Expected '{' before method body")
+        }
+        let body = try parseBlock()
+        return MethodDecl(name: name, params: params, body: body, isStatic: isStatic, isVirtual: isVirtual || isOverride, isOverride: isOverride)
+    }
 
+    private func parseStruct() throws -> Stmt {
+        try getNextToken()
+        let structName = try parseIdentifier(role: "struct name")
+        try getNextToken()
+
+        var parent: String? = nil
+        var interfaces: [String] = []
+        while nowToken.type == .liter {
+            if nowToken.value == "extends" {
+                guard parent == nil else { throw AnyLangError.syntaxError("A struct can extend only one parent") }
+                try getNextToken()
+                parent = try parseIdentifier(role: "parent struct")
+                try getNextToken()
+            } else if nowToken.value == "implements" {
+                try getNextToken()
+                interfaces.append(try parseIdentifier(role: "interface name"))
+                try getNextToken()
+                while nowToken.type == .comma {
+                    try getNextToken()
+                    interfaces.append(try parseIdentifier(role: "interface name"))
+                    try getNextToken()
+                }
+            } else {
+                break
+            }
+        }
+
+        guard nowToken.type == .lbrace else {
+            throw AnyLangError.syntaxError("Expected '{' after struct declaration")
+        }
+        try getNextToken()
+        var fields: [StructFieldDecl] = []
+        var methods: [MethodDecl] = []
         while true {
             try skipNewlines()
-
             if nowToken.type == .rbrace {
-                try getNextToken() // '}' 소비
-                return .structDecl(name: structName, fields: fields)
+                try getNextToken()
+                return .structDecl(name: structName, parent: parent, interfaces: interfaces, fields: fields, methods: methods)
             }
-            if nowToken.type == .eof {
-                throw AnyLangError.syntaxError("Expected '}', got EOF")
-            }
+            if nowToken.type == .eof { throw AnyLangError.syntaxError("Expected '}' after struct body") }
 
-            if nowToken.type == .liter, nowToken.value == "let" {
-                let fieldParts = try parseLetParts()
-                fields.append(StructFieldDecl(
-                    name: fieldParts.name,
-                    typeExpr: fieldParts.typeExpr,
-                    defaultExpr: fieldParts.expr
+            var isStatic = false
+            var isVirtual = false
+            var isOverride = false
+            while nowToken.type == .liter {
+                switch nowToken.value {
+                case "static": isStatic = true
+                case "virtual": isVirtual = true
+                case "override": isOverride = true
+                default: break
+                }
+                guard ["static", "virtual", "override"].contains(nowToken.value ?? "") else { break }
+                try getNextToken()
+            }
+            if nowToken.type == .liter && nowToken.value == "func" {
+                methods.append(try parseMethod(
+                    owner: structName,
+                    isInterface: false,
+                    isStatic: isStatic,
+                    isVirtual: isVirtual,
+                    isOverride: isOverride
                 ))
                 continue
             }
+            if isStatic || isVirtual || isOverride {
+                throw AnyLangError.syntaxError("Method modifiers must precede a method declaration")
+            }
 
+            if nowToken.type == .liter && nowToken.value == "let" {
+                let fieldParts = try parseLetParts()
+                fields.append(StructFieldDecl(name: fieldParts.name, typeExpr: fieldParts.typeExpr, defaultExpr: fieldParts.expr))
+                continue
+            }
             let fieldName = try parseIdentifier(role: "field name")
             try getNextToken()
-            guard nowToken.type == .colon else {
-                throw AnyLangError.syntaxError("Expected ':' and a type after field '\(fieldName)'")
-            }
+            guard nowToken.type == .colon else { throw AnyLangError.syntaxError("Expected ':' and a type after field '\(fieldName)'") }
             try getNextToken()
             let fieldType = try parseTypeAnnotation()
             var defaultExpr: Expr? = nil
@@ -310,75 +421,36 @@ final class Parser {
         }
     }
 
-    private func parseFunc() throws -> Stmt {
-        try getNextToken() // 'func' 소비
-
-        var receiver: FuncParam? = nil
-        var owner: String? = nil
-        if nowToken.type == .lparen {
-            try getNextToken()
-            let receiverName = try parseIdentifier(role: "receiver name")
-            try getNextToken()
-            let receiverType = try parseIdentifier(role: "receiver type")
-            owner = receiverType
-            receiver = FuncParam(name: receiverName, typeExpr: .variable(receiverType))
-            try getNextToken()
-            guard nowToken.type == .rparen else {
-                throw AnyLangError.syntaxError("Expected ')' after method receiver")
-            }
-            try getNextToken()
-        }
-
-        let firstName = try parseIdentifier(role: "function name")
+    private func parseInterface() throws -> Stmt {
         try getNextToken()
-
-        var funcName = firstName
-        if receiver == nil && nowToken.type == .doubleColon {
-            try getNextToken() // '::' 소비
-            owner = firstName
-            funcName = try parseIdentifier(role: "method name")
-            try getNextToken()
-        }
-
-        guard nowToken.type == .lparen else {
-            throw AnyLangError.syntaxError("Unexpected token \(nowToken.type.rawValue)")
-        }
-
-        try getNextToken() // '(' 소비
-        var params: [FuncParam] = receiver.map { [$0] } ?? []
-
-        if nowToken.type != .rparen {
-            while true {
-                let paramName = try parseIdentifier(role: "parameter name")
+        let name = try parseIdentifier(role: "interface name")
+        try getNextToken()
+        guard nowToken.type == .lbrace else { throw AnyLangError.syntaxError("Expected '{' after interface name") }
+        try getNextToken()
+        var methods: [MethodDecl] = []
+        while true {
+            try skipNewlines()
+            if nowToken.type == .rbrace {
                 try getNextToken()
-
-                var typeExpr: Expr? = nil
-                if nowToken.type == .colon {
-                    try getNextToken() // ':' 소비
-                    typeExpr = try parseTypeAnnotation()
-                }
-
-                params.append(FuncParam(name: paramName, typeExpr: typeExpr))
-
-                if nowToken.type == .comma {
-                    try getNextToken()
-                    continue
-                } else if nowToken.type == .rparen {
-                    break
-                } else {
-                    throw AnyLangError.syntaxError("Expected ',' or ')'")
-                }
+                return .interfaceDecl(name: name, methods: methods)
             }
+            if nowToken.type == .eof { throw AnyLangError.syntaxError("Expected '}' after interface body") }
+            guard nowToken.type == .liter && nowToken.value == "func" else {
+                throw AnyLangError.syntaxError("Interface bodies may contain only method signatures")
+            }
+            methods.append(try parseMethod(owner: name, isInterface: true, isStatic: false, isVirtual: true, isOverride: false))
         }
+    }
 
-        try getNextToken() // ')' 소비
-
+    private func parseFunc() throws -> Stmt {
+        try getNextToken()
+        let name = try parseIdentifier(role: "function name")
+        try getNextToken()
+        let params = try parseParameters()
         guard nowToken.type == .lbrace else {
-            throw AnyLangError.syntaxError("Unexpected token \(nowToken.type.rawValue)")
+            throw AnyLangError.syntaxError("Expected '{' before function body; methods must be declared inside a struct")
         }
-
-        let body = try parseBlock()
-        return .funcDecl(owner: owner, name: funcName, params: params, body: body, hasReceiver: receiver != nil)
+        return .funcDecl(name: name, params: params, body: try parseBlock())
     }
 
     private func parseImport() throws -> Stmt {
@@ -491,6 +563,8 @@ final class Parser {
                 return .statement(try parseLet())
             case "struct":
                 return .statement(try parseStruct())
+            case "interface":
+                return .statement(try parseInterface())
             case "func":
                 return .statement(try parseFunc())
             case "import":

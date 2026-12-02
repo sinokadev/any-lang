@@ -15,24 +15,57 @@ class RuntimeObject: CustomStringConvertible {
 
 final class ClassObject: RuntimeObject {
     let name: String
-    let fieldDecls: [StructFieldDecl]
-    let fieldTypes: [String: ClassObject]
+    let declaredFieldDecls: [StructFieldDecl]
+    let declaredFieldTypes: [String: ClassObject]
     var methods: [String: [FunctionObject]] = [:]
+    let parentClass: ClassObject?
+    let interfaces: [ClassObject]
+    let interfaceMethods: [MethodDecl]
+    let isInterface: Bool
     let defEnv: Environment?
     let nativeConstructor: (([RuntimeObject]) throws -> RuntimeObject)?
+
+    var fieldDecls: [StructFieldDecl] {
+        (parentClass?.fieldDecls ?? []) + declaredFieldDecls
+    }
+
+    var fieldTypes: [String: ClassObject] {
+        (parentClass?.fieldTypes ?? [:]).merging(declaredFieldTypes) { _, new in new }
+    }
 
     init(
         name: String,
         fieldDecls: [StructFieldDecl] = [],
         fieldTypes: [String: ClassObject] = [:],
+        parentClass: ClassObject? = nil,
+        interfaces: [ClassObject] = [],
+        interfaceMethods: [MethodDecl] = [],
+        isInterface: Bool = false,
         defEnv: Environment? = nil,
         nativeConstructor: (([RuntimeObject]) throws -> RuntimeObject)? = nil
     ) {
         self.name = name
-        self.fieldDecls = fieldDecls
-        self.fieldTypes = fieldTypes
+        self.declaredFieldDecls = fieldDecls
+        self.declaredFieldTypes = fieldTypes
+        self.parentClass = parentClass
+        self.interfaces = interfaces
+        self.interfaceMethods = interfaceMethods
+        self.isInterface = isInterface
         self.defEnv = defEnv
         self.nativeConstructor = nativeConstructor
+    }
+
+    func resolveMethods(named name: String) -> [FunctionObject]? {
+        methods[name] ?? parentClass?.resolveMethods(named: name)
+    }
+
+    func isSubclass(of expected: ClassObject) -> Bool {
+        self === expected || (parentClass?.isSubclass(of: expected) ?? false)
+    }
+
+    func conforms(to expected: ClassObject) -> Bool {
+        interfaces.contains(where: { $0 === expected || $0.conforms(to: expected) }) ||
+            (parentClass?.conforms(to: expected) ?? false)
     }
 
     override var classObject: ClassObject { Builtins.typeClass }
@@ -122,11 +155,13 @@ final class FunctionObject: RuntimeObject {
     let name: String
     let kind: Kind
     let hasExplicitReceiver: Bool
+    let isVirtual: Bool
 
-    init(name: String, kind: Kind, hasExplicitReceiver: Bool = false) {
+    init(name: String, kind: Kind, hasExplicitReceiver: Bool = false, isVirtual: Bool = false) {
         self.name = name
         self.kind = kind
         self.hasExplicitReceiver = hasExplicitReceiver
+        self.isVirtual = isVirtual
     }
 
     var isInstanceMethod: Bool {
@@ -567,10 +602,97 @@ final class Environment {
     }
 
     private func validateType(_ value: RuntimeObject, expected: ClassObject, context: String) throws {
-        guard value.classObject === expected else {
+        let matches: Bool
+        if expected.isInterface, let instance = value as? StructInstance {
+            matches = instance.classObject.conforms(to: expected)
+        } else if let instance = value as? StructInstance {
+            matches = instance.classObject.isSubclass(of: expected)
+        } else {
+            matches = value.classObject === expected
+        }
+        guard matches else {
             throw AnyLangError.runtimeError(
                 "Type mismatch in \(context): expected '\(expected.name)', got '\(value.typeName)'"
             )
+        }
+    }
+
+    private func isCompatible(_ value: RuntimeObject, with expected: ClassObject) -> Bool {
+        if expected.isInterface, value is NoneObject { return true }
+        if expected.isInterface, let instance = value as? StructInstance {
+            return instance.classObject.conforms(to: expected)
+        }
+        if let instance = value as? StructInstance {
+            return instance.classObject.isSubclass(of: expected)
+        }
+        return value.classObject === expected
+    }
+
+    private func compatibilityScore(_ value: RuntimeObject, expected: ClassObject) -> Int {
+        if value.classObject === expected { return 100 }
+        guard let instance = value as? StructInstance else { return 0 }
+        if expected.isInterface { return instance.classObject.conforms(to: expected) ? 20 : 0 }
+        var current: ClassObject? = instance.classObject
+        var distance = 0
+        while let cls = current {
+            if cls === expected { return max(1, 80 - distance) }
+            current = cls.parentClass
+            distance += 1
+        }
+        return 0
+    }
+
+    private func signaturesMatch(
+        _ lhs: FunctionObject,
+        _ rhs: FunctionObject,
+        ignoreReceivers: Bool = true
+    ) throws -> Bool {
+        guard case .user(let lhsParams, _, let lhsEnv) = lhs.kind,
+              case .user(let rhsParams, _, let rhsEnv) = rhs.kind else { return false }
+        let lhsValues = ignoreReceivers && lhs.isInstanceMethod ? Array(lhsParams.dropFirst()) : lhsParams
+        let rhsValues = ignoreReceivers && rhs.isInstanceMethod ? Array(rhsParams.dropFirst()) : rhsParams
+        guard lhsValues.count == rhsValues.count else { return false }
+        for (lhsParam, rhsParam) in zip(lhsValues, rhsValues) {
+            switch (lhsParam.typeExpr, rhsParam.typeExpr) {
+            case (nil, nil): continue
+            case let (lhsType?, rhsType?):
+                let lhsClass = try resolveType(lhsType, in: lhsEnv)
+                let rhsClass = try resolveType(rhsType, in: rhsEnv)
+                if lhsClass !== rhsClass { return false }
+            default: return false
+            }
+        }
+        return true
+    }
+
+    private func matchesInterfaceSignature(
+        _ implementation: FunctionObject,
+        requirement: MethodDecl,
+        interfaceEnvironment: Environment
+    ) throws -> Bool {
+        guard implementation.isInstanceMethod,
+              case .user(let implementationParams, _, let implementationEnv) = implementation.kind else { return false }
+        let params = Array(implementationParams.dropFirst())
+        guard params.count == requirement.params.count else { return false }
+        for (actual, required) in zip(params, requirement.params) {
+            guard let actualExpr = actual.typeExpr, let requiredExpr = required.typeExpr else { return false }
+            let actualType = try resolveType(actualExpr, in: implementationEnv)
+            let requiredType = try resolveType(requiredExpr, in: interfaceEnvironment)
+            if actualType !== requiredType { return false }
+        }
+        return true
+    }
+
+    private func validateInterface(_ interface: ClassObject, implementedBy cls: ClassObject) throws {
+        for requirement in interface.interfaceMethods {
+            guard let candidates = cls.resolveMethods(named: requirement.name),
+                  try candidates.contains(where: {
+                      try matchesInterfaceSignature($0, requirement: requirement, interfaceEnvironment: interface.defEnv ?? self)
+                  }) else {
+                throw AnyLangError.runtimeError(
+                    "Struct '\(cls.name)' does not implement '\(interface.name).\(requirement.name)'"
+                )
+            }
         }
     }
 
@@ -695,7 +817,7 @@ final class Environment {
                   let length = lengthValue as? IntObject else {
                 throw AnyLangError.runtimeError("A from-iterable struct must define __len__() returning int")
             }
-            guard sequence.classObject.methods["__getitem__"] != nil else {
+            guard sequence.classObject.resolveMethods(named: "__getitem__") != nil else {
                 throw AnyLangError.runtimeError("A from-iterable struct must define __getitem__(index)")
             }
             if currentIndex < length.value {
@@ -721,14 +843,23 @@ final class Environment {
         case .native(let nativeFn):
             return try nativeFn(args)
         case .user(let params, let body, let defEnv):
-            guard args.count == params.count else {
+            let requiredCount = params.filter { $0.defaultExpr == nil }.count
+            guard args.count >= requiredCount && args.count <= params.count else {
                 throw AnyLangError.runtimeError(
-                    "Function '\(fn.name)' expected \(params.count) argument(s), got \(args.count)"
+                    "Function '\(fn.name)' expected between \(requiredCount) and \(params.count) argument(s), got \(args.count)"
                 )
             }
 
             let localEnv = Environment(parent: defEnv)
-            for (param, arg) in zip(params, args) {
+            for (index, param) in params.enumerated() {
+                let arg: RuntimeObject
+                if index < args.count {
+                    arg = args[index]
+                } else if let defaultExpr = param.defaultExpr {
+                    arg = try localEnv.evalExpr(defaultExpr)
+                } else {
+                    throw AnyLangError.runtimeError("Missing required argument '\(param.name)' in '\(fn.name)'")
+                }
                 if let typeExpr = param.typeExpr {
                     let expectedClass = try resolveType(typeExpr, in: defEnv)
                     try validateType(arg, expected: expectedClass, context: "parameter '\(param.name)'")
@@ -757,18 +888,19 @@ final class Environment {
 
         var matches: [(function: FunctionObject, score: Int)] = []
         for function in overloads {
-            guard case .user(let params, _, let defEnv) = function.kind,
-                  params.count == args.count else { continue }
+            guard case .user(let params, _, let defEnv) = function.kind else { continue }
+            let requiredCount = params.filter { $0.defaultExpr == nil }.count
+            guard args.count >= requiredCount && args.count <= params.count else { continue }
             var score = 0
             var compatible = true
-            for (param, arg) in zip(params, args) {
+            for (param, arg) in zip(params.prefix(args.count), args) {
                 guard let typeExpr = param.typeExpr else { continue }
                 let expected = try resolveType(typeExpr, in: defEnv)
-                guard arg.classObject === expected else {
+                guard isCompatible(arg, with: expected) else {
                     compatible = false
                     break
                 }
-                score += 1
+                score += compatibilityScore(arg, expected: expected)
             }
             if compatible { matches.append((function, score)) }
         }
@@ -794,6 +926,7 @@ final class Environment {
         constructing: Set<ObjectIdentifier>
     ) throws -> RuntimeObject {
         guard let type = type else { return NoneObject.shared }
+        if type.isInterface { return NoneObject.shared }
         if type === Builtins.intClass { return IntObject(0) }
         if type === Builtins.floatClass { return FloatObject(0) }
         if type === Builtins.strClass { return StringObject("") }
@@ -818,23 +951,30 @@ final class Environment {
             return try nativeCtor(args)
         }
 
+        guard !cls.isInterface else {
+            throw AnyLangError.runtimeError("Interface '\(cls.name)' cannot be instantiated")
+        }
+
         guard let defEnv = cls.defEnv else {
             throw AnyLangError.runtimeError("Type '\(cls.name)' cannot be instantiated directly")
         }
 
-        guard args.count <= cls.fieldDecls.count else {
+        let initializers = cls.resolveMethods(named: "init")
+        let fieldArguments = initializers == nil ? args : []
+        guard fieldArguments.count <= cls.fieldDecls.count else {
             throw AnyLangError.runtimeError(
-                "'\(cls.name)()' accepts at most \(cls.fieldDecls.count) field value(s), got \(args.count)"
+                "'\(cls.name)()' accepts at most \(cls.fieldDecls.count) field value(s), got \(fieldArguments.count)"
             )
         }
 
         var fields: [String: RuntimeObject] = [:]
+        let fieldEnv = Environment(parent: defEnv)
         for (index, decl) in cls.fieldDecls.enumerated() {
             let value: RuntimeObject
-            if index < args.count {
-                value = args[index]
+            if index < fieldArguments.count {
+                value = fieldArguments[index]
             } else if let defaultExpr = decl.defaultExpr {
-                value = try defEnv.evalExpr(defaultExpr)
+                value = try fieldEnv.evalExpr(defaultExpr)
             } else {
                 value = try zeroValue(
                     for: cls.fieldTypes[decl.name],
@@ -846,9 +986,14 @@ final class Environment {
                 try validateType(value, expected: expectedClass, context: "field '\(cls.name).\(decl.name)'")
             }
             fields[decl.name] = value
+            fieldEnv.variables[decl.name] = value
         }
 
-        return StructInstance(classObject: cls, fields: fields)
+        let instance = StructInstance(classObject: cls, fields: fields)
+        if let initializers = initializers {
+            _ = try invokeOverload(initializers, args: [instance] + args)
+        }
+        return instance
     }
 
     func evalCall(calleeExpr: Expr, argExprs: [Expr]) throws -> RuntimeObject {
@@ -890,7 +1035,7 @@ final class Environment {
             return fieldValue
         }
 
-        if let methods = instance.classObject.methods[member] {
+        if let methods = instance.classObject.resolveMethods(named: member) {
             let isInstanceMethod = methods.first?.isInstanceMethod ?? false
             if methods.contains(where: { $0.isInstanceMethod != isInstanceMethod }) {
                 throw AnyLangError.runtimeError("Method overloads for '\(member)' mix static and instance receivers")
@@ -912,14 +1057,14 @@ final class Environment {
             )
         }
 
-        guard let methods = cls.methods[member] else {
+        guard let methods = cls.resolveMethods(named: member) else {
             throw AnyLangError.runtimeError("Class '\(cls.name)' has no member '\(member)'")
         }
         return FunctionGroupObject(overloads: methods)
     }
 
     private func invokeProtocol(_ instance: StructInstance, name: String, args: [RuntimeObject]) throws -> RuntimeObject? {
-        guard let methods = instance.classObject.methods[name] else { return nil }
+        guard let methods = instance.classObject.resolveMethods(named: name) else { return nil }
         guard methods.allSatisfy(\.isInstanceMethod) else {
             throw AnyLangError.runtimeError("Protocol method '\(name)' must have a receiver")
         }
@@ -1301,7 +1446,36 @@ final class Environment {
             try evalAugmentedAssign(target: target, op: op, rightExpr: valueExpr)
             return .normal
 
-        case .structDecl(let name, let fields):
+        case .interfaceDecl(let name, let methods):
+            let interface = ClassObject(
+                name: name,
+                interfaceMethods: methods,
+                isInterface: true,
+                defEnv: self
+            )
+            variables[name] = interface
+            exportModule?.exports[name] = interface
+            return .normal
+
+        case .structDecl(let name, let parentName, let interfaceNames, let fields, let methods):
+            let parentClass: ClassObject?
+            if let parentName = parentName {
+                guard let parent = try getVariable(parentName) as? ClassObject, !parent.isInterface else {
+                    throw AnyLangError.runtimeError("Parent '\(parentName)' must be a struct")
+                }
+                parentClass = parent
+            } else {
+                parentClass = nil
+            }
+
+            var interfaces: [ClassObject] = []
+            for interfaceName in interfaceNames {
+                guard let interface = try getVariable(interfaceName) as? ClassObject, interface.isInterface else {
+                    throw AnyLangError.runtimeError("'\(interfaceName)' is not an interface")
+                }
+                interfaces.append(interface)
+            }
+
             var fieldTypes: [String: ClassObject] = [:]
             for field in fields {
                 if let typeExpr = field.typeExpr {
@@ -1312,10 +1486,71 @@ final class Environment {
                 name: name,
                 fieldDecls: fields,
                 fieldTypes: fieldTypes,
+                parentClass: parentClass,
+                interfaces: interfaces,
                 defEnv: self
             )
+            let previousBinding = variables[name]
+            let previousExport = exportModule?.exports[name]
             variables[name] = cls
             exportModule?.exports[name] = cls
+
+            do {
+                for method in methods {
+                    guard let body = method.body else {
+                        throw AnyLangError.runtimeError("Struct method '\(method.name)' must have a body")
+                    }
+                    if method.isStatic && (method.isVirtual || method.isOverride) {
+                        throw AnyLangError.runtimeError("Static method '\(method.name)' cannot be virtual or override")
+                    }
+                    if method.name == "init" && method.isStatic {
+                        throw AnyLangError.runtimeError("Constructor 'init' must be an instance method")
+                    }
+
+                    let function = FunctionObject(
+                        name: method.name,
+                        kind: .user(params: method.params, body: body, env: self),
+                        hasExplicitReceiver: !method.isStatic,
+                        isVirtual: method.isVirtual
+                    )
+                    let inherited = parentClass?.resolveMethods(named: method.name) ?? []
+                    let matchingInherited = try inherited.filter { try signaturesMatch(function, $0) }
+                    if method.isOverride {
+                        guard let overridden = matchingInherited.first(where: \.isVirtual) else {
+                            throw AnyLangError.runtimeError("'\(method.name)' does not override a virtual parent method")
+                        }
+                        var group = cls.methods[method.name] ?? inherited
+                        if let index = group.firstIndex(where: { $0 === overridden }) {
+                            group.remove(at: index)
+                        }
+                        cls.methods[method.name] = group
+                    } else if !matchingInherited.isEmpty {
+                        throw AnyLangError.runtimeError("Method '\(method.name)' must use 'override' to replace a parent method")
+                    }
+
+                    var group = cls.methods[method.name] ?? inherited
+                    if group.contains(where: { $0.isInstanceMethod != function.isInstanceMethod }) {
+                        throw AnyLangError.runtimeError("Overloads for '\(method.name)' must agree on static or instance dispatch")
+                    }
+                    for existing in group where existing !== function {
+                        if try signaturesMatch(function, existing) {
+                            throw AnyLangError.runtimeError("Duplicate method signature '\(method.name)'")
+                        }
+                    }
+                    group.append(function)
+                    cls.methods[method.name] = group
+                }
+
+                for interface in interfaces {
+                    try validateInterface(interface, implementedBy: cls)
+                }
+            } catch {
+                if let previousBinding = previousBinding { variables[name] = previousBinding }
+                else { variables.removeValue(forKey: name) }
+                if let previousExport = previousExport { exportModule?.exports[name] = previousExport }
+                else { exportModule?.exports.removeValue(forKey: name) }
+                throw error
+            }
             return .normal
 
         case .importStmt(let moduleName, let alias):
@@ -1326,27 +1561,30 @@ final class Environment {
             exportModule?.exports[bindingName] = moduleObj
             return .normal
 
-        case .funcDecl(let owner, let name, let params, let body, let hasReceiver):
+        case .funcDecl(let name, let params, let body):
             let fnObj = FunctionObject(
                 name: name,
-                kind: .user(params: params, body: body, env: self),
-                hasExplicitReceiver: hasReceiver
+                kind: .user(params: params, body: body, env: self)
             )
-            if let ownerName = owner {
-                let ownerObj = try getVariable(ownerName)
-                guard let cls = ownerObj as? ClassObject else {
-                    throw AnyLangError.runtimeError("'\(ownerName)' is not a struct/class")
-                }
-                let isInstanceMethod = fnObj.isInstanceMethod
-                if let existing = cls.methods[name],
-                   existing.contains(where: { $0.isInstanceMethod != isInstanceMethod }) {
-                    throw AnyLangError.runtimeError("Method overloads for '\(name)' must all be static or all have receivers")
-                }
-                cls.methods[name, default: []].append(fnObj)
-            } else {
-                variables[name] = fnObj
-                exportModule?.exports[name] = fnObj
+            var overloads: [FunctionObject] = []
+            if let existing = variables[name] as? FunctionObject {
+                overloads = [existing]
+            } else if let group = variables[name] as? FunctionGroupObject, group.receiver == nil {
+                overloads = group.overloads
+            } else if variables[name] != nil {
+                throw AnyLangError.runtimeError("'\(name)' is already defined and is not a function")
             }
+            for existing in overloads {
+                if try signaturesMatch(fnObj, existing, ignoreReceivers: false) {
+                    throw AnyLangError.runtimeError("Duplicate function signature '\(name)'")
+                }
+            }
+            overloads.append(fnObj)
+            let binding: RuntimeObject = overloads.count == 1
+                ? overloads[0]
+                : FunctionGroupObject(overloads: overloads)
+            variables[name] = binding
+            exportModule?.exports[name] = binding
             return .normal
 
         case .returnStmt(let expr):

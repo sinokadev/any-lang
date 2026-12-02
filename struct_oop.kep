@@ -1,70 +1,113 @@
-# Go-style struct declarations with typed zero values and receiver methods.
-struct Vector {
-    x: int
-    y: int
+# Methods are declared in the struct body; instance methods receive self implicitly.
+interface Measurable {
+    func magnitude()
+}
+
+struct BaseShape implements Measurable {
+    x: int = 0
+
+    func magnitude() {
+        return self.x
+    }
+
+    virtual func kind() {
+        return "base"
+    }
+}
+
+struct ColoredShape extends BaseShape {
+    color: str = "blue"
+
+    override func kind() {
+        return self.color
+    }
 }
 
 struct IntRange {
     start: int
     end: int
-}
 
-func (self IntRange) __len__() {
-    return self.end - self.start
-}
+    func __len__() {
+        return self.end - self.start
+    }
 
-func (self IntRange) __getitem__(index: int) {
-    return self.start + index
-}
-
-func (self Vector) __add__(other: Vector) {
-    return Vector(self.x + other.x, self.y + other.y)
-}
-
-func (self Vector) __sub__(other: Vector) {
-    return Vector(self.x - other.x, self.y - other.y)
-}
-
-func (self Vector) __mul__(scale: int) {
-    return Vector(self.x * scale, self.y * scale)
-}
-
-func (self Vector) __mul__(other: Vector) {
-    return Vector(self.x * other.x, self.y * other.y)
-}
-
-func (self Vector) describe(value: int) {
-    return "integer=" + str(value)
-}
-
-func (self Vector) describe(value: str) {
-    return "string=" + value
-}
-
-func (self Vector) __truediv__(scale: int) {
-    return Vector(int(self.x / scale), int(self.y / scale))
-}
-
-func (self Vector) __iadd__(other: Vector) {
-    self.x += other.x
-    self.y += other.y
-    return self
-}
-
-func (self Vector) __getitem__(index: int) {
-    if index == 0 {
-        return self.x
-    } else {
-        return self.y
+    func __getitem__(index: int) {
+        return self.start + index
     }
 }
 
-func (self Vector) __setitem__(index: int, value: int) {
-    if index == 0 {
-        self.x = value
-    } else {
-        self.y = value
+struct Vector {
+    x: int = 1
+    y: int = x + 1
+    label: str = "default vector"
+
+    func init(x: int = 1, y: int = 2, label: str = "default vector") {
+        self.x = x
+        self.y = y
+        self.label = label
     }
+
+    func __add__(other: Vector) {
+        return Vector(self.x + other.x, self.y + other.y)
+    }
+
+    func __sub__(other: Vector) {
+        return Vector(self.x - other.x, self.y - other.y)
+    }
+
+    func __mul__(scale: int) {
+        return Vector(self.x * scale, self.y * scale)
+    }
+
+    func __mul__(other: Vector) {
+        return Vector(self.x * other.x, self.y * other.y)
+    }
+
+    func describe(value: int) {
+        return "integer=" + str(value)
+    }
+
+    func describe(value: str) {
+        return "string=" + value
+    }
+
+    func __truediv__(scale: int) {
+        return Vector(int(self.x / scale), int(self.y / scale))
+    }
+
+    func __iadd__(other: Vector) {
+        self.x += other.x
+        self.y += other.y
+        return self
+    }
+
+    func scaled(scale: int = 2) {
+        return self * scale
+    }
+
+    func __getitem__(index: int) {
+        if index == 0 {
+            return self.x
+        } else {
+            return self.y
+        }
+    }
+
+    func __setitem__(index: int, value: int) {
+        if index == 0 {
+            self.x = value
+        } else {
+            self.y = value
+        }
+    }
+}
+
+func identify(value: int) {
+    return "int"
+}
+
+func identify(value: str) {
+    return "str"
 }
 
 let a = Vector(2, 3)
@@ -74,16 +117,20 @@ let difference = b - a
 let scaled = a * 3
 let quotient = scaled / 3
 
-print("zero value:", Vector())
+print("zero value/default fields:", Vector())
 print("sum:", sum, "difference:", difference)
 print("scaled:", scaled, "quotient:", quotient)
 print("overloaded multiply:", a * b)
-print("overloaded method:", a.describe(7), a.describe("seven"))
+print("overloaded method/function:", a.describe(7), a.describe("seven"), identify(7), identify("seven"))
+print("default method argument:", a.scaled())
 print("index:", a[0], a[1])
 a[0] = 10
-print("set index:", a)
 a += b
-print("in-place add:", a)
+print("index + in-place add:", a)
+
+let shape: Measurable = ColoredShape(12, "red")
+print("interface + virtual override:", shape.magnitude(), shape.kind())
+
 for value from IntRange(3, 6) {
     print("custom sequence:", value)
 }

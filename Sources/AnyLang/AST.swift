@@ -17,12 +17,13 @@ enum AnyLangError: Error, CustomStringConvertible {
 struct FuncParam: CustomStringConvertible {
     let name: String
     let typeExpr: Expr?
+    let defaultExpr: Expr?
 
     var description: String {
         if let typeExpr = typeExpr {
-            return "\(name): \(typeExpr)"
+            return "\(name): \(typeExpr)\(defaultExpr.map { " = \($0)" } ?? "")"
         }
-        return name
+        return "\(name)\(defaultExpr.map { " = \($0)" } ?? "")"
     }
 }
 
@@ -37,6 +38,17 @@ struct StructFieldDecl: CustomStringConvertible {
         }
         return "\(name)\(defaultExpr.map { " = \($0)" } ?? "")"
     }
+}
+
+struct MethodDecl: CustomStringConvertible {
+    let name: String
+    let params: [FuncParam]
+    let body: [Stmt]?
+    let isStatic: Bool
+    let isVirtual: Bool
+    let isOverride: Bool
+
+    var description: String { "Method(\(name)(\(params.map(\.description).joined(separator: ", "))))" }
 }
 
 indirect enum Expr: CustomStringConvertible {
@@ -89,8 +101,9 @@ enum Stmt: CustomStringConvertible {
     case memberAssign(object: Expr, member: String, value: Expr)
     case subscriptAssign(object: Expr, index: Expr, value: Expr)
     case augmentedAssign(target: Expr, op: String, value: Expr)
-    case structDecl(name: String, fields: [StructFieldDecl])
-    case funcDecl(owner: String?, name: String, params: [FuncParam], body: [Stmt], hasReceiver: Bool)
+    case structDecl(name: String, parent: String?, interfaces: [String], fields: [StructFieldDecl], methods: [MethodDecl])
+    case interfaceDecl(name: String, methods: [MethodDecl])
+    case funcDecl(name: String, params: [FuncParam], body: [Stmt])
     case importStmt(moduleName: String, alias: String?)
     case returnStmt(expr: Expr?)
     case breakStmt
@@ -114,11 +127,12 @@ enum Stmt: CustomStringConvertible {
             return "SubscriptAssign(\(object)[\(index)] = \(value))"
         case .augmentedAssign(let target, let op, let value):
             return "AugmentedAssign(\(target) \(op)= \(value))"
-        case .structDecl(let name, let fields):
-            return "Struct(\(name) \(fields))"
-        case .funcDecl(let owner, let name, let params, let body, _):
-            let fullName = owner.map { "\($0)::\(name)" } ?? name
-            return "Func(\(fullName)(\(params.map { $0.description }.joined(separator: ", "))) \(body))"
+        case .structDecl(let name, let parent, let interfaces, let fields, let methods):
+            return "Struct(\(name), extends: \(parent ?? "none"), implements: \(interfaces), fields: \(fields), methods: \(methods))"
+        case .interfaceDecl(let name, let methods):
+            return "Interface(\(name) \(methods))"
+        case .funcDecl(let name, let params, let body):
+            return "Func(\(name)(\(params.map { $0.description }.joined(separator: ", "))) \(body))"
         case .importStmt(let moduleName, let alias):
             if let alias = alias {
                 return "Import(\(moduleName) as \(alias))"
