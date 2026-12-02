@@ -1,0 +1,27 @@
+# Floating point literals, including exponent notation.
+let ratio = 3.14159
+let tiny = 1.25e-3
+let leading_fraction = .5
+
+# Supported escapes: newline, carriage return, tab, NUL, slash, and quote.
+print("escaped line one\nline two\t\"quoted\"\\")
+
+# Both keyword and symbolic logical operators are accepted.
+if ratio > 3 and not false && true {
+    print("logical condition passed", tiny, leading_fraction)
+}
+
+# for-condition loops support break and continue.
+let i = 0
+let sum = 0
+for i < 10 {
+    i += 1
+    if i == 3 {
+        continue
+    }
+    if i == 7 {
+        break
+    }
+    sum += i
+}
+print("sum before break (skipping 3):", sum)

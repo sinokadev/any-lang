@@ -477,6 +477,8 @@ final class EvaluatorState {
 enum EvalControl {
     case normal
     case returned(RuntimeObject)
+    case breakLoop
+    case continueLoop
 }
 
 final class Environment {
@@ -735,8 +737,11 @@ final class Environment {
                 localEnv.variables[param.name] = arg
             }
 
-            if case .returned(let value) = try localEnv.evalStatements(body) {
-                return value
+            switch try localEnv.evalStatements(body) {
+            case .returned(let value): return value
+            case .breakLoop: throw AnyLangError.runtimeError("'break' outside loop")
+            case .continueLoop: throw AnyLangError.runtimeError("'continue' outside loop")
+            case .normal: break
             }
             return NoneObject.shared
         }
@@ -1066,6 +1071,12 @@ final class Environment {
     func evalExpr(_ expr: Expr) throws -> RuntimeObject {
         switch expr {
         case .number(let raw):
+            if raw.contains(".") || raw.contains("e") || raw.contains("E") {
+                guard let floatVal = Double(raw), floatVal.isFinite else {
+                    throw AnyLangError.runtimeError("Invalid float literal: \(raw)")
+                }
+                return FloatObject(floatVal)
+            }
             guard let intVal = Int(raw) else {
                 throw AnyLangError.runtimeError("Invalid integer literal: \(raw)")
             }
@@ -1084,6 +1095,9 @@ final class Environment {
             return try getVariable(name)
         case .unary(let op, let operand):
             let val = try evalExpr(operand)
+            if op == "!" || op == "not" {
+                return BoolObject(!val.isTruthy)
+            }
             if let instance = val as? StructInstance {
                 let protocolName = op == "-" ? "__neg__" : "__pos__"
                 if let result = try invokeProtocol(instance, name: protocolName, args: []) {
@@ -1104,6 +1118,14 @@ final class Environment {
             throw AnyLangError.runtimeError("Unknown unary operator: \(op)")
         case .binary(let op, let leftExpr, let rightExpr):
             let left = try evalExpr(leftExpr)
+            if op == "and" || op == "&&" {
+                guard left.isTruthy else { return BoolObject(false) }
+                return BoolObject(try evalExpr(rightExpr).isTruthy)
+            }
+            if op == "or" || op == "||" {
+                if left.isTruthy { return BoolObject(true) }
+                return BoolObject(try evalExpr(rightExpr).isTruthy)
+            }
             let right = try evalExpr(rightExpr)
             return try evalBinary(op: op, left: left, right: right)
         case .fromExpr(let target, let listExpr, let siteId):
@@ -1216,8 +1238,9 @@ final class Environment {
     private func evalStatements(_ stmts: [Stmt]) throws -> EvalControl {
         for stmt in stmts {
             let ctrl = try evalLine(stmt)
-            if case .returned = ctrl {
-                return ctrl
+            switch ctrl {
+            case .normal: continue
+            case .returned, .breakLoop, .continueLoop: return ctrl
             }
         }
         return .normal
@@ -1333,6 +1356,12 @@ final class Environment {
             }
             return .returned(value)
 
+        case .breakStmt:
+            return .breakLoop
+
+        case .continueStmt:
+            return .continueLoop
+
         case .ifStmt(let condition, let thenBody, let elseBody):
             if try evalExpr(condition).isTruthy {
                 return try evalStatements(thenBody)
@@ -1344,8 +1373,13 @@ final class Environment {
         case .forStmt(let condition, let body):
             while try evalExpr(condition).isTruthy {
                 let ctrl = try evalStatements(body)
-                if case .returned = ctrl {
+                switch ctrl {
+                case .returned:
                     return ctrl
+                case .breakLoop:
+                    return .normal
+                case .continueLoop, .normal:
+                    continue
                 }
             }
             return .normal
@@ -1357,8 +1391,15 @@ final class Environment {
     }
 
     func evalProgram(_ astList: [Stmt]) throws {
-        if case .returned = try evalStatements(astList) {
+        switch try evalStatements(astList) {
+        case .returned:
             throw AnyLangError.runtimeError("'return' outside function")
+        case .breakLoop:
+            throw AnyLangError.runtimeError("'break' outside loop")
+        case .continueLoop:
+            throw AnyLangError.runtimeError("'continue' outside loop")
+        case .normal:
+            break
         }
     }
 }

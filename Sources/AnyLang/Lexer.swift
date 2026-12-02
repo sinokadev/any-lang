@@ -34,15 +34,36 @@ final class Lexer {
     private func strLexing() throws -> Token {
         readText()
         var string = ""
-        while let ch = reading, ch != "\"" {
-            string.append(ch)
-            readText()
+        while let ch = reading {
+            if ch == "\"" {
+                readText()
+                return Token(.str, string)
+            }
+            if ch == "\\" {
+                readText()
+                guard let escaped = reading else {
+                    throw AnyLangError.syntaxError("Unterminated escape sequence in string literal")
+                }
+                switch escaped {
+                case "n": string.append("\n")
+                case "r": string.append("\r")
+                case "t": string.append("\t")
+                case "0": string.append("\0")
+                case "\\": string.append("\\")
+                case "\"": string.append("\"")
+                default:
+                    throw AnyLangError.syntaxError("Unknown string escape sequence: \\\(escaped)")
+                }
+                readText()
+            } else {
+                if ch == "\n" {
+                    throw AnyLangError.syntaxError("Unescaped newline in string literal")
+                }
+                string.append(ch)
+                readText()
+            }
         }
-        guard reading == "\"" else {
-            throw AnyLangError.syntaxError("Unterminated string literal")
-        }
-        readText()
-        return Token(.str, string)
+        throw AnyLangError.syntaxError("Unterminated string literal")
     }
 
     private func literLexing() -> Token {
@@ -56,13 +77,63 @@ final class Lexer {
         return Token(.liter, liter)
     }
 
-    private func numberLexing() -> Token {
+    private func numberLexing() throws -> Token {
         var number = ""
         while isNumber(reading) {
             if let ch = reading {
                 number.append(ch)
             }
             readText()
+        }
+
+        if reading == ".", let next = peekChar(), isNumber(next) {
+            number.append(".")
+            readText()
+            while isNumber(reading) {
+                if let ch = reading { number.append(ch) }
+                readText()
+            }
+        }
+
+        if reading == "e" || reading == "E" {
+            number.append(reading!)
+            readText()
+            if reading == "+" || reading == "-" {
+                number.append(reading!)
+                readText()
+            }
+            guard isNumber(reading) else {
+                throw AnyLangError.syntaxError("Invalid exponent in number '\(number)'")
+            }
+            while isNumber(reading) {
+                if let ch = reading { number.append(ch) }
+                readText()
+            }
+        }
+        return Token(.number, number)
+    }
+
+    private func leadingFractionLexing() throws -> Token {
+        var number = "."
+        readText()
+        while isNumber(reading) {
+            if let ch = reading { number.append(ch) }
+            readText()
+        }
+        if reading == "e" || reading == "E" {
+            number.append(reading!)
+            readText()
+            if reading == "+" || reading == "-" {
+                number.append(reading!)
+                readText()
+            }
+            guard isNumber(reading) else {
+                throw AnyLangError.syntaxError("Invalid exponent in number '\(number)'")
+            }
+            while isNumber(reading) {
+                if let ch = reading { number.append(ch) }
+                readText()
+            }
         }
         return Token(.number, number)
     }
@@ -117,7 +188,21 @@ final class Lexer {
                 readText()
                 tok = Token(.neq, "!=")
             } else {
-                tok = Token(.idk, "!")
+                tok = Token(.logicalNot, "!")
+            }
+        case "&":
+            if peekChar() == "&" {
+                readText()
+                tok = Token(.logicalAnd, "&&")
+            } else {
+                tok = Token(.idk, "&")
+            }
+        case "|":
+            if peekChar() == "|" {
+                readText()
+                tok = Token(.logicalOr, "||")
+            } else {
+                tok = Token(.idk, "|")
             }
         case "<":
             if peekChar() == "=" {
@@ -164,6 +249,9 @@ final class Lexer {
         case ",":
             tok = Token(.comma, ",")
         case ".":
+            if let next = peekChar(), isNumber(next) {
+                return try leadingFractionLexing()
+            }
             tok = Token(.dot, ".")
         case ":":
             if peekChar() == ":" {
@@ -178,10 +266,16 @@ final class Lexer {
             return try strLexing()
         default:
             if isLiter(ch) {
-                return literLexing()
+                let token = literLexing()
+                switch token.value {
+                case "and": return Token(.logicalAnd, "and")
+                case "or": return Token(.logicalOr, "or")
+                case "not": return Token(.logicalNot, "not")
+                default: return token
+                }
             }
             if isNumber(ch) {
-                return numberLexing()
+                return try numberLexing()
             }
             tok = Token(.idk, String(ch))
         }

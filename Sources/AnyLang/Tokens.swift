@@ -13,6 +13,9 @@ enum TokenType: String, Equatable {
     case minusAssign = "MINUS_ASSIGN"
     case starAssign = "STAR_ASSIGN"
     case slashAssign = "SLASH_ASSIGN"
+    case logicalAnd = "LOGICAL_AND"
+    case logicalOr = "LOGICAL_OR"
+    case logicalNot = "LOGICAL_NOT"
     case plus = "PLUS"
     case minus = "MINUS"
     case star = "STAR"
@@ -36,7 +39,7 @@ enum TokenType: String, Equatable {
     case gte = "GTE"      // >=
 }
 
-let keywords: Set<String> = ["let", "func", "return", "from", "in", "false", "true", "if", "else", "struct", "import"]
+let keywords: Set<String> = ["let", "func", "return", "from", "in", "false", "true", "if", "else", "struct", "import", "and", "or", "not", "break", "continue"]
 let builtInTypes: Set<String> = ["int", "str", "bool", "list", "func", "module"]
 
 struct Token: CustomStringConvertible, Equatable {

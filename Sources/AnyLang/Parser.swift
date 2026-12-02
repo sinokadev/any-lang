@@ -2,13 +2,16 @@ import Foundation
 
 enum Precedence: Int, Comparable {
     case lowest = 1
-    case equals = 2      // ==, !=
-    case lessGreater = 3 // <, >, <=, >=
-    case fromOp = 4      // from
-    case sum = 5         // +, -
-    case product = 6     // *, /
-    case prefix = 7      // -x, +x
-    case call = 8        // x(), x.y, x::y
+    case logicalOr = 2
+    case logicalAnd = 3
+    case logicalNot = 4
+    case equals = 5      // ==, !=
+    case lessGreater = 6 // <, >, <=, >=
+    case fromOp = 7      // from
+    case sum = 8         // +, -
+    case product = 9     // *, /
+    case prefix = 10     // -x, +x, !x
+    case call = 11       // x(), x.y, x::y
 
     static func < (lhs: Precedence, rhs: Precedence) -> Bool {
         lhs.rawValue < rhs.rawValue
@@ -53,6 +56,10 @@ final class Parser {
 
     private func currentPrecedence() -> Precedence {
         switch nowToken.type {
+        case .logicalOr:
+            return .logicalOr
+        case .logicalAnd:
+            return .logicalAnd
         case .eq, .neq:
             return .equals
         case .lt, .gt, .lte, .gte:
@@ -202,9 +209,10 @@ final class Parser {
                 throw AnyLangError.syntaxError("Expected ')', got \(nowToken.type.rawValue)")
             }
             try getNextToken()
-        case .plus, .minus:
+        case .plus, .minus, .logicalNot:
             try getNextToken()
-            let operand = try parseExpression(precedence: .prefix)
+            let operandPrecedence: Precedence = token.value == "not" ? .logicalNot : .prefix
+            let operand = try parseExpression(precedence: operandPrecedence)
             left = .unary(op: token.value ?? "", operand: operand)
         default:
             throw AnyLangError.syntaxError("Unexpected token \(token.type.rawValue)")
@@ -489,6 +497,12 @@ final class Parser {
                 return .statement(try parseImport())
             case "return":
                 return .statement(try parseReturn())
+            case "break":
+                try getNextToken()
+                return .statement(.breakStmt)
+            case "continue":
+                try getNextToken()
+                return .statement(.continueStmt)
             case "if":
                 return .statement(try parseIf())
             case "for":

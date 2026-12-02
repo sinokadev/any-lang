@@ -93,6 +93,8 @@ enum Stmt: CustomStringConvertible {
     case funcDecl(owner: String?, name: String, params: [FuncParam], body: [Stmt], hasReceiver: Bool)
     case importStmt(moduleName: String, alias: String?)
     case returnStmt(expr: Expr?)
+    case breakStmt
+    case continueStmt
     case ifStmt(condition: Expr, thenBody: [Stmt], elseBody: [Stmt]?)
     case forStmt(condition: Expr, body: [Stmt])
     case exprStmt(Expr)
@@ -127,6 +129,10 @@ enum Stmt: CustomStringConvertible {
                 return "Return(\(expr))"
             }
             return "Return()"
+        case .breakStmt:
+            return "Break"
+        case .continueStmt:
+            return "Continue"
         case .ifStmt(let cond, let thenBody, let elseBody):
             if let elseBody = elseBody {
                 return "If(\(cond), then: \(thenBody), else: \(elseBody))"
