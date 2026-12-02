@@ -134,13 +134,33 @@ final class Lexer {
                 tok = Token(.gt, ">")
             }
         case "+":
-            tok = Token(.plus, "+")
+            if peekChar() == "=" {
+                readText()
+                tok = Token(.plusAssign, "+=")
+            } else {
+                tok = Token(.plus, "+")
+            }
         case "*":
-            tok = Token(.star, "*")
+            if peekChar() == "=" {
+                readText()
+                tok = Token(.starAssign, "*=")
+            } else {
+                tok = Token(.star, "*")
+            }
         case "-":
-            tok = Token(.minus, "-")
+            if peekChar() == "=" {
+                readText()
+                tok = Token(.minusAssign, "-=")
+            } else {
+                tok = Token(.minus, "-")
+            }
         case "/":
-            tok = Token(.slash, "/")
+            if peekChar() == "=" {
+                readText()
+                tok = Token(.slashAssign, "/=")
+            } else {
+                tok = Token(.slash, "/")
+            }
         case ",":
             tok = Token(.comma, ",")
         case ".":

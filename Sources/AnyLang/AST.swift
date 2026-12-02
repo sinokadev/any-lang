@@ -29,13 +29,13 @@ struct FuncParam: CustomStringConvertible {
 struct StructFieldDecl: CustomStringConvertible {
     let name: String
     let typeExpr: Expr?
-    let defaultExpr: Expr
+    let defaultExpr: Expr?
 
     var description: String {
         if let typeExpr = typeExpr {
-            return "let \(name): \(typeExpr) = \(defaultExpr)"
+            return "\(name): \(typeExpr)\(defaultExpr.map { " = \($0)" } ?? "")"
         }
-        return "let \(name) = \(defaultExpr)"
+        return "\(name)\(defaultExpr.map { " = \($0)" } ?? "")"
     }
 }
 
@@ -49,6 +49,7 @@ indirect enum Expr: CustomStringConvertible {
     case binary(op: String, left: Expr, right: Expr)
     case fromExpr(target: String, list: Expr, id: Int)
     case memberAccess(target: Expr, member: String)
+    case subscriptAccess(target: Expr, index: Expr)
     case staticAccess(target: Expr, member: String)
     case call(callee: Expr, args: [Expr])
 
@@ -72,6 +73,8 @@ indirect enum Expr: CustomStringConvertible {
             return "From(\(target) from \(list))"
         case .memberAccess(let target, let member):
             return "Member(\(target).\(member))"
+        case .subscriptAccess(let target, let index):
+            return "Subscript(\(target)[\(index)])"
         case .staticAccess(let target, let member):
             return "Static(\(target)::\(member))"
         case .call(let callee, let args):
@@ -84,8 +87,10 @@ enum Stmt: CustomStringConvertible {
     case letStmt(name: String, typeExpr: Expr?, expr: Expr)
     case assign(target: String, value: Expr)
     case memberAssign(object: Expr, member: String, value: Expr)
+    case subscriptAssign(object: Expr, index: Expr, value: Expr)
+    case augmentedAssign(target: Expr, op: String, value: Expr)
     case structDecl(name: String, fields: [StructFieldDecl])
-    case funcDecl(owner: String?, name: String, params: [FuncParam], body: [Stmt])
+    case funcDecl(owner: String?, name: String, params: [FuncParam], body: [Stmt], hasReceiver: Bool)
     case importStmt(moduleName: String, alias: String?)
     case returnStmt(expr: Expr?)
     case ifStmt(condition: Expr, thenBody: [Stmt], elseBody: [Stmt]?)
@@ -103,9 +108,13 @@ enum Stmt: CustomStringConvertible {
             return "Assign(\(target) = \(value))"
         case .memberAssign(let object, let member, let value):
             return "MemberAssign(\(object).\(member) = \(value))"
+        case .subscriptAssign(let object, let index, let value):
+            return "SubscriptAssign(\(object)[\(index)] = \(value))"
+        case .augmentedAssign(let target, let op, let value):
+            return "AugmentedAssign(\(target) \(op)= \(value))"
         case .structDecl(let name, let fields):
             return "Struct(\(name) \(fields))"
-        case .funcDecl(let owner, let name, let params, let body):
+        case .funcDecl(let owner, let name, let params, let body, _):
             let fullName = owner.map { "\($0)::\(name)" } ?? name
             return "Func(\(fullName)(\(params.map { $0.description }.joined(separator: ", "))) \(body))"
         case .importStmt(let moduleName, let alias):

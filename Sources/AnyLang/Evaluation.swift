@@ -17,7 +17,7 @@ final class ClassObject: RuntimeObject {
     let name: String
     let fieldDecls: [StructFieldDecl]
     let fieldTypes: [String: ClassObject]
-    var methods: [String: FunctionObject] = [:]
+    var methods: [String: [FunctionObject]] = [:]
     let defEnv: Environment?
     let nativeConstructor: (([RuntimeObject]) throws -> RuntimeObject)?
 
@@ -121,13 +121,16 @@ final class FunctionObject: RuntimeObject {
 
     let name: String
     let kind: Kind
+    let hasExplicitReceiver: Bool
 
-    init(name: String, kind: Kind) {
+    init(name: String, kind: Kind, hasExplicitReceiver: Bool = false) {
         self.name = name
         self.kind = kind
+        self.hasExplicitReceiver = hasExplicitReceiver
     }
 
     var isInstanceMethod: Bool {
+        if hasExplicitReceiver { return true }
         if case .user(let params, _, _) = kind, let first = params.first {
             return first.name == "self"
         }
@@ -149,6 +152,21 @@ final class BoundMethodObject: RuntimeObject {
 
     override var classObject: ClassObject { Builtins.funcClass }
     override var description: String { "<bound method \(receiver.typeName).\(function.name)>" }
+}
+
+final class FunctionGroupObject: RuntimeObject {
+    let overloads: [FunctionObject]
+    let receiver: RuntimeObject?
+
+    init(overloads: [FunctionObject], receiver: RuntimeObject? = nil) {
+        self.overloads = overloads
+        self.receiver = receiver
+    }
+
+    override var classObject: ClassObject { Builtins.funcClass }
+    override var description: String {
+        "<overloaded method '\(overloads.first?.name ?? "?")' (\(overloads.count) overloads)>"
+    }
 }
 
 final class StructInstance: RuntimeObject {
@@ -468,6 +486,7 @@ final class Environment {
     let state: EvaluatorState
     let currentDirectory: String
     private var inlineFromLists: [Int: ListObject] = [:]
+    private var inlineFromSequences: [Int: StructInstance] = [:]
     private var exportModule: ModuleObject?
 
     init(
@@ -634,46 +653,65 @@ final class Environment {
     }
 
     private func evalFrom(target: String, listExpr: Expr, siteId: Int) throws -> RuntimeObject {
-        let listObj: ListObject
+        let source: RuntimeObject
         let isInlineLiteral: Bool
-
         if case .list = listExpr {
             isInlineLiteral = true
             if let cached = inlineFromLists[siteId] {
-                listObj = cached
+                source = cached
             } else {
                 let evaluated = try evalExpr(listExpr)
                 guard let created = evaluated as? ListObject else {
                     throw AnyLangError.runtimeError("Expected list value")
                 }
                 inlineFromLists[siteId] = created
-                listObj = created
+                source = created
             }
         } else {
             isInlineLiteral = false
-            let rhsValue = try evalExpr(listExpr)
-            guard let evaluated = rhsValue as? ListObject else {
-                throw AnyLangError.runtimeError(
-                    "'from' requires a list on the right-hand side, got \(rhsValue.typeName)"
-                )
+            if case .call = listExpr, let cached = inlineFromSequences[siteId] {
+                source = cached
+            } else {
+                let evaluated = try evalExpr(listExpr)
+                if case .call = listExpr, let sequence = evaluated as? StructInstance {
+                    inlineFromSequences[siteId] = sequence
+                }
+                source = evaluated
             }
-            listObj = evaluated
         }
 
-        let listId = ObjectIdentifier(listObj)
-        let currentIndex = state.fromCounters[listId] ?? 0
-
-        if currentIndex < listObj.elements.count {
-            try bindFromVariable(target, value: listObj.elements[currentIndex])
-            state.fromCounters[listId] = currentIndex + 1
-            return BoolObject(true)
+        let identity = ObjectIdentifier(source)
+        let currentIndex = state.fromCounters[identity] ?? 0
+        if let list = source as? ListObject {
+            if currentIndex < list.elements.count {
+                try bindFromVariable(target, value: list.elements[currentIndex])
+                state.fromCounters[identity] = currentIndex + 1
+                return BoolObject(true)
+            }
+        } else if let sequence = source as? StructInstance {
+            guard let lengthValue = try invokeProtocol(sequence, name: "__len__", args: []),
+                  let length = lengthValue as? IntObject else {
+                throw AnyLangError.runtimeError("A from-iterable struct must define __len__() returning int")
+            }
+            guard sequence.classObject.methods["__getitem__"] != nil else {
+                throw AnyLangError.runtimeError("A from-iterable struct must define __getitem__(index)")
+            }
+            if currentIndex < length.value {
+                let value = try getSubscript(target: sequence, index: IntObject(currentIndex))
+                try bindFromVariable(target, value: value)
+                state.fromCounters[identity] = currentIndex + 1
+                return BoolObject(true)
+            }
         } else {
-            state.fromCounters[listId] = 0
-            if isInlineLiteral {
-                inlineFromLists.removeValue(forKey: siteId)
-            }
-            return BoolObject(false)
+            throw AnyLangError.runtimeError(
+                "'from' requires a list or a struct with __len__() and __getitem__(), got \(source.typeName)"
+            )
         }
+
+        state.fromCounters[identity] = 0
+        if isInlineLiteral { inlineFromLists.removeValue(forKey: siteId) }
+        inlineFromSequences.removeValue(forKey: siteId)
+        return BoolObject(false)
     }
 
     private func invokeFunction(_ fn: FunctionObject, args: [RuntimeObject]) throws -> RuntimeObject {
@@ -704,7 +742,73 @@ final class Environment {
         }
     }
 
-    private func invokeClass(_ cls: ClassObject, args: [RuntimeObject]) throws -> RuntimeObject {
+    private func invokeOverload(_ overloads: [FunctionObject], args: [RuntimeObject]) throws -> RuntimeObject {
+        guard !overloads.isEmpty else {
+            throw AnyLangError.runtimeError("No method implementation is registered")
+        }
+        if overloads.count == 1 {
+            return try invokeFunction(overloads[0], args: args)
+        }
+
+        var matches: [(function: FunctionObject, score: Int)] = []
+        for function in overloads {
+            guard case .user(let params, _, let defEnv) = function.kind,
+                  params.count == args.count else { continue }
+            var score = 0
+            var compatible = true
+            for (param, arg) in zip(params, args) {
+                guard let typeExpr = param.typeExpr else { continue }
+                let expected = try resolveType(typeExpr, in: defEnv)
+                guard arg.classObject === expected else {
+                    compatible = false
+                    break
+                }
+                score += 1
+            }
+            if compatible { matches.append((function, score)) }
+        }
+
+        guard let bestScore = matches.map(\.score).max() else {
+            let actualTypes = args.map(\.typeName).joined(separator: ", ")
+            throw AnyLangError.runtimeError(
+                "No overload of '\(overloads[0].name)' matches argument types (\(actualTypes))"
+            )
+        }
+        let best = matches.filter { $0.score == bestScore }
+        guard best.count == 1, let selected = best.first else {
+            throw AnyLangError.runtimeError(
+                "Ambiguous call to overloaded method '\(overloads[0].name)'"
+            )
+        }
+        return try invokeFunction(selected.function, args: args)
+    }
+
+    private func zeroValue(
+        for type: ClassObject?,
+        context: String,
+        constructing: Set<ObjectIdentifier>
+    ) throws -> RuntimeObject {
+        guard let type = type else { return NoneObject.shared }
+        if type === Builtins.intClass { return IntObject(0) }
+        if type === Builtins.floatClass { return FloatObject(0) }
+        if type === Builtins.strClass { return StringObject("") }
+        if type === Builtins.boolClass { return BoolObject(false) }
+        if type === Builtins.listClass { return ListObject() }
+        if type.defEnv != nil {
+            let identity = ObjectIdentifier(type)
+            guard !constructing.contains(identity) else {
+                throw AnyLangError.runtimeError("Recursive zero-value struct field in \(context)")
+            }
+            return try invokeClass(type, args: [], constructing: constructing.union([identity]))
+        }
+        throw AnyLangError.runtimeError("No zero value is defined for type '\(type.name)' in \(context)")
+    }
+
+    private func invokeClass(
+        _ cls: ClassObject,
+        args: [RuntimeObject],
+        constructing: Set<ObjectIdentifier> = []
+    ) throws -> RuntimeObject {
         if let nativeCtor = cls.nativeConstructor {
             return try nativeCtor(args)
         }
@@ -713,15 +817,26 @@ final class Environment {
             throw AnyLangError.runtimeError("Type '\(cls.name)' cannot be instantiated directly")
         }
 
-        guard args.isEmpty else {
+        guard args.count <= cls.fieldDecls.count else {
             throw AnyLangError.runtimeError(
-                "'\(cls.name)()' takes no arguments, got \(args.count)"
+                "'\(cls.name)()' accepts at most \(cls.fieldDecls.count) field value(s), got \(args.count)"
             )
         }
 
         var fields: [String: RuntimeObject] = [:]
-        for decl in cls.fieldDecls {
-            let value = try defEnv.evalExpr(decl.defaultExpr)
+        for (index, decl) in cls.fieldDecls.enumerated() {
+            let value: RuntimeObject
+            if index < args.count {
+                value = args[index]
+            } else if let defaultExpr = decl.defaultExpr {
+                value = try defEnv.evalExpr(defaultExpr)
+            } else {
+                value = try zeroValue(
+                    for: cls.fieldTypes[decl.name],
+                    context: "field '\(cls.name).\(decl.name)'",
+                    constructing: constructing
+                )
+            }
             if let expectedClass = cls.fieldTypes[decl.name] {
                 try validateType(value, expected: expectedClass, context: "field '\(cls.name).\(decl.name)'")
             }
@@ -740,6 +855,9 @@ final class Environment {
             return try invokeFunction(fn, args: args)
         case let bound as BoundMethodObject:
             return try invokeFunction(bound.function, args: [bound.receiver] + args)
+        case let group as FunctionGroupObject:
+            let allArgs = group.receiver.map { [$0] + args } ?? args
+            return try invokeOverload(group.overloads, args: allArgs)
         case let cls as ClassObject:
             return try invokeClass(cls, args: args)
         default:
@@ -767,11 +885,12 @@ final class Environment {
             return fieldValue
         }
 
-        if let method = instance.classObject.methods[member] {
-            if method.isInstanceMethod {
-                return BoundMethodObject(receiver: instance, function: method)
+        if let methods = instance.classObject.methods[member] {
+            let isInstanceMethod = methods.first?.isInstanceMethod ?? false
+            if methods.contains(where: { $0.isInstanceMethod != isInstanceMethod }) {
+                throw AnyLangError.runtimeError("Method overloads for '\(member)' mix static and instance receivers")
             }
-            return method
+            return FunctionGroupObject(overloads: methods, receiver: isInstanceMethod ? instance : nil)
         }
 
         throw AnyLangError.runtimeError(
@@ -788,11 +907,160 @@ final class Environment {
             )
         }
 
-        guard let method = cls.methods[member] else {
+        guard let methods = cls.methods[member] else {
             throw AnyLangError.runtimeError("Class '\(cls.name)' has no member '\(member)'")
         }
+        return FunctionGroupObject(overloads: methods)
+    }
 
-        return method
+    private func invokeProtocol(_ instance: StructInstance, name: String, args: [RuntimeObject]) throws -> RuntimeObject? {
+        guard let methods = instance.classObject.methods[name] else { return nil }
+        guard methods.allSatisfy(\.isInstanceMethod) else {
+            throw AnyLangError.runtimeError("Protocol method '\(name)' must have a receiver")
+        }
+        return try invokeOverload(methods, args: [instance] + args)
+    }
+
+    private func integerIndex(_ value: RuntimeObject, count: Int, context: String) throws -> Int {
+        guard let index = value as? IntObject else {
+            throw AnyLangError.runtimeError("\(context) index must be int, got '\(value.typeName)'")
+        }
+        let normalized = index.value < 0 ? count + index.value : index.value
+        guard normalized >= 0 && normalized < count else {
+            throw AnyLangError.runtimeError("\(context) index out of range: \(index.value)")
+        }
+        return normalized
+    }
+
+    private func getSubscript(target: RuntimeObject, index: RuntimeObject) throws -> RuntimeObject {
+        if let instance = target as? StructInstance,
+           let result = try invokeProtocol(instance, name: "__getitem__", args: [index]) {
+            return result
+        }
+        if let list = target as? ListObject {
+            let i = try integerIndex(index, count: list.elements.count, context: "list")
+            return list.elements[i]
+        }
+        if let string = target as? StringObject {
+            let i = try integerIndex(index, count: string.value.count, context: "str")
+            return StringObject(String(string.value[string.value.index(string.value.startIndex, offsetBy: i)]))
+        }
+        throw AnyLangError.runtimeError("'\(target.typeName)' object is not subscriptable")
+    }
+
+    private func setSubscript(target: RuntimeObject, index: RuntimeObject, value: RuntimeObject) throws {
+        if let instance = target as? StructInstance {
+            if try invokeProtocol(instance, name: "__setitem__", args: [index, value]) != nil { return }
+            throw AnyLangError.runtimeError("'\(instance.classObject.name)' object does not support item assignment")
+        }
+        if let list = target as? ListObject {
+            let i = try integerIndex(index, count: list.elements.count, context: "list")
+            list.elements[i] = value
+            return
+        }
+        throw AnyLangError.runtimeError("'\(target.typeName)' object does not support item assignment")
+    }
+
+    private func protocolName(for op: String) -> (String, String?)? {
+        switch op {
+        case "+": return ("__add__", "__radd__")
+        case "-": return ("__sub__", "__rsub__")
+        case "*": return ("__mul__", "__rmul__")
+        case "/": return ("__truediv__", "__rtruediv__")
+        case "==": return ("__eq__", nil)
+        case "!=": return ("__ne__", nil)
+        case "<": return ("__lt__", nil)
+        case "<=": return ("__le__", nil)
+        case ">": return ("__gt__", nil)
+        case ">=": return ("__ge__", nil)
+        default: return nil
+        }
+    }
+
+    private func inPlaceProtocolName(for op: String) -> String? {
+        switch op {
+        case "+": return "__iadd__"
+        case "-": return "__isub__"
+        case "*": return "__imul__"
+        case "/": return "__itruediv__"
+        default: return nil
+        }
+    }
+
+    private func assign(target: Expr, value: RuntimeObject) throws {
+        switch target {
+        case .variable(let name):
+            try assignVariable(name, value: value)
+        case .memberAccess(let objectExpr, let member):
+            let object = try evalExpr(objectExpr)
+            guard let instance = object as? StructInstance, instance.fields[member] != nil else {
+                throw AnyLangError.runtimeError("Cannot assign missing field '\(member)'")
+            }
+            if let expected = instance.classObject.fieldTypes[member] {
+                try validateType(value, expected: expected, context: "field '\(instance.classObject.name).\(member)'")
+            }
+            instance.fields[member] = value
+        case .subscriptAccess(let objectExpr, let indexExpr):
+            try setSubscript(target: evalExpr(objectExpr), index: evalExpr(indexExpr), value: value)
+        default:
+            throw AnyLangError.runtimeError("Invalid assignment target")
+        }
+    }
+
+    private func evalAugmentedAssign(target: Expr, op: String, rightExpr: Expr) throws {
+        let current: RuntimeObject
+        switch target {
+        case .variable(let name):
+            current = try getVariable(name)
+        case .memberAccess(let objectExpr, let member):
+            let object = try evalExpr(objectExpr)
+            guard let instance = object as? StructInstance, let value = instance.fields[member] else {
+                throw AnyLangError.runtimeError("Cannot read missing field '\(member)' for augmented assignment")
+            }
+            current = value
+        case .subscriptAccess(let objectExpr, let indexExpr):
+            current = try getSubscript(target: evalExpr(objectExpr), index: evalExpr(indexExpr))
+        default:
+            throw AnyLangError.runtimeError("Invalid augmented assignment target")
+        }
+        let right = try evalExpr(rightExpr)
+        var result: RuntimeObject? = nil
+        if let methodName = inPlaceProtocolName(for: op), let instance = current as? StructInstance {
+            result = try invokeProtocol(instance, name: methodName, args: [right])
+            if result === NoneObject.shared { result = current }
+        }
+        if result == nil, op == "+", let list = current as? ListObject, let additions = right as? ListObject {
+            list.elements.append(contentsOf: additions.elements)
+            result = list
+        }
+        let newValue: RuntimeObject
+        if let result = result {
+            newValue = result
+        } else {
+            newValue = try evalBinary(op: op, left: current, right: right)
+        }
+        try assign(target: target, value: newValue)
+    }
+
+    private func overloadedBinary(op: String, left: RuntimeObject, right: RuntimeObject) throws -> RuntimeObject? {
+        guard let (methodName, reverseName) = protocolName(for: op) else { return nil }
+        if let instance = left as? StructInstance,
+           let result = try invokeProtocol(instance, name: methodName, args: [right]) {
+            return result
+        }
+        if op == "!=", let instance = left as? StructInstance,
+           let equal = try invokeProtocol(instance, name: "__eq__", args: [right]) {
+            guard let bool = equal as? BoolObject else {
+                throw AnyLangError.runtimeError("'__eq__' must return bool when used for comparison")
+            }
+            return BoolObject(!bool.value)
+        }
+        if let reverseName = reverseName,
+           let instance = right as? StructInstance,
+           let result = try invokeProtocol(instance, name: reverseName, args: [left]) {
+            return result
+        }
+        return nil
     }
 
     func evalExpr(_ expr: Expr) throws -> RuntimeObject {
@@ -816,6 +1084,12 @@ final class Environment {
             return try getVariable(name)
         case .unary(let op, let operand):
             let val = try evalExpr(operand)
+            if let instance = val as? StructInstance {
+                let protocolName = op == "-" ? "__neg__" : "__pos__"
+                if let result = try invokeProtocol(instance, name: protocolName, args: []) {
+                    return result
+                }
+            }
             if let intObj = val as? IntObject {
                 if op == "+" { return IntObject(intObj.value) }
                 if op == "-" { return IntObject(-intObj.value) }
@@ -836,6 +1110,8 @@ final class Environment {
             return try evalFrom(target: target, listExpr: listExpr, siteId: siteId)
         case .memberAccess(let targetExpr, let member):
             return try evalMemberAccess(targetExpr: targetExpr, member: member)
+        case .subscriptAccess(let targetExpr, let indexExpr):
+            return try getSubscript(target: evalExpr(targetExpr), index: evalExpr(indexExpr))
         case .staticAccess(let targetExpr, let member):
             return try evalStaticAccess(targetExpr: targetExpr, member: member)
         case .call(let calleeExpr, let args):
@@ -870,6 +1146,9 @@ final class Environment {
     }
 
     private func evalBinary(op: String, left: RuntimeObject, right: RuntimeObject) throws -> RuntimeObject {
+        if let overloaded = try overloadedBinary(op: op, left: left, right: right) {
+            return overloaded
+        }
         if op == "==" {
             return BoolObject(objectsEqual(left, right))
         }
@@ -988,6 +1267,17 @@ final class Environment {
             instance.fields[member] = val
             return .normal
 
+        case .subscriptAssign(let objectExpr, let indexExpr, let valueExpr):
+            let target = try evalExpr(objectExpr)
+            let index = try evalExpr(indexExpr)
+            let value = try evalExpr(valueExpr)
+            try setSubscript(target: target, index: index, value: value)
+            return .normal
+
+        case .augmentedAssign(let target, let op, let valueExpr):
+            try evalAugmentedAssign(target: target, op: op, rightExpr: valueExpr)
+            return .normal
+
         case .structDecl(let name, let fields):
             var fieldTypes: [String: ClassObject] = [:]
             for field in fields {
@@ -1013,17 +1303,23 @@ final class Environment {
             exportModule?.exports[bindingName] = moduleObj
             return .normal
 
-        case .funcDecl(let owner, let name, let params, let body):
+        case .funcDecl(let owner, let name, let params, let body, let hasReceiver):
             let fnObj = FunctionObject(
                 name: name,
-                kind: .user(params: params, body: body, env: self)
+                kind: .user(params: params, body: body, env: self),
+                hasExplicitReceiver: hasReceiver
             )
             if let ownerName = owner {
                 let ownerObj = try getVariable(ownerName)
                 guard let cls = ownerObj as? ClassObject else {
                     throw AnyLangError.runtimeError("'\(ownerName)' is not a struct/class")
                 }
-                cls.methods[name] = fnObj
+                let isInstanceMethod = fnObj.isInstanceMethod
+                if let existing = cls.methods[name],
+                   existing.contains(where: { $0.isInstanceMethod != isInstanceMethod }) {
+                    throw AnyLangError.runtimeError("Method overloads for '\(name)' must all be static or all have receivers")
+                }
+                cls.methods[name, default: []].append(fnObj)
             } else {
                 variables[name] = fnObj
                 exportModule?.exports[name] = fnObj

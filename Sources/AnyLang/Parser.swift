@@ -63,7 +63,7 @@ final class Parser {
             return .sum
         case .star, .slash:
             return .product
-        case .lparen, .dot, .doubleColon:
+        case .lparen, .dot, .doubleColon, .lbracket:
             return .call
         default:
             return .lowest
@@ -227,6 +227,14 @@ final class Parser {
                 let member = try parseIdentifier(role: "static member name")
                 try getNextToken()
                 left = .staticAccess(target: left, member: member)
+            case .lbracket:
+                try getNextToken()
+                let index = try parseExpression()
+                guard nowToken.type == .rbracket else {
+                    throw AnyLangError.syntaxError("Expected ']' after index")
+                }
+                try getNextToken()
+                left = .subscriptAccess(target: left, index: index)
             case .liter where opToken.value == "from":
                 guard case .variable(let targetName) = left else {
                     throw AnyLangError.syntaxError("Left operand of 'from' must be a variable")
@@ -268,30 +276,56 @@ final class Parser {
                 throw AnyLangError.syntaxError("Expected '}', got EOF")
             }
 
-            guard nowToken.type == .liter, nowToken.value == "let" else {
-                throw AnyLangError.syntaxError("Only 'let' field declarations are allowed inside struct")
-            }
-
-            let fieldParts = try parseLetParts()
-            fields.append(
-                StructFieldDecl(
+            if nowToken.type == .liter, nowToken.value == "let" {
+                let fieldParts = try parseLetParts()
+                fields.append(StructFieldDecl(
                     name: fieldParts.name,
                     typeExpr: fieldParts.typeExpr,
                     defaultExpr: fieldParts.expr
-                )
-            )
+                ))
+                continue
+            }
+
+            let fieldName = try parseIdentifier(role: "field name")
+            try getNextToken()
+            guard nowToken.type == .colon else {
+                throw AnyLangError.syntaxError("Expected ':' and a type after field '\(fieldName)'")
+            }
+            try getNextToken()
+            let fieldType = try parseTypeAnnotation()
+            var defaultExpr: Expr? = nil
+            if nowToken.type == .assign {
+                try getNextToken()
+                defaultExpr = try parseExpression()
+            }
+            fields.append(StructFieldDecl(name: fieldName, typeExpr: fieldType, defaultExpr: defaultExpr))
         }
     }
 
     private func parseFunc() throws -> Stmt {
         try getNextToken() // 'func' 소비
 
+        var receiver: FuncParam? = nil
+        var owner: String? = nil
+        if nowToken.type == .lparen {
+            try getNextToken()
+            let receiverName = try parseIdentifier(role: "receiver name")
+            try getNextToken()
+            let receiverType = try parseIdentifier(role: "receiver type")
+            owner = receiverType
+            receiver = FuncParam(name: receiverName, typeExpr: .variable(receiverType))
+            try getNextToken()
+            guard nowToken.type == .rparen else {
+                throw AnyLangError.syntaxError("Expected ')' after method receiver")
+            }
+            try getNextToken()
+        }
+
         let firstName = try parseIdentifier(role: "function name")
         try getNextToken()
 
-        var owner: String? = nil
         var funcName = firstName
-        if nowToken.type == .doubleColon {
+        if receiver == nil && nowToken.type == .doubleColon {
             try getNextToken() // '::' 소비
             owner = firstName
             funcName = try parseIdentifier(role: "method name")
@@ -303,7 +337,7 @@ final class Parser {
         }
 
         try getNextToken() // '(' 소비
-        var params: [FuncParam] = []
+        var params: [FuncParam] = receiver.map { [$0] } ?? []
 
         if nowToken.type != .rparen {
             while true {
@@ -336,7 +370,7 @@ final class Parser {
         }
 
         let body = try parseBlock()
-        return .funcDecl(owner: owner, name: funcName, params: params, body: body)
+        return .funcDecl(owner: owner, name: funcName, params: params, body: body, hasReceiver: receiver != nil)
     }
 
     private func parseImport() throws -> Stmt {
@@ -465,6 +499,24 @@ final class Parser {
         }
 
         let lhs = try parseExpression()
+        let augmentedOperator: String?
+        switch nowToken.type {
+        case .plusAssign: augmentedOperator = "+"
+        case .minusAssign: augmentedOperator = "-"
+        case .starAssign: augmentedOperator = "*"
+        case .slashAssign: augmentedOperator = "/"
+        default: augmentedOperator = nil
+        }
+        if let op = augmentedOperator {
+            switch lhs {
+            case .variable, .memberAccess, .subscriptAccess:
+                try getNextToken()
+                let value = try parseExpression()
+                return .statement(.augmentedAssign(target: lhs, op: op, value: value))
+            default:
+                throw AnyLangError.syntaxError("Invalid augmented assignment target")
+            }
+        }
         if nowToken.type == .assign {
             try getNextToken() // '=' 소비
             let valueExpr = try parseExpression()
@@ -477,6 +529,8 @@ final class Parser {
                 return .statement(.assign(target: name, value: valueExpr))
             case .memberAccess(let object, let member):
                 return .statement(.memberAssign(object: object, member: member, value: valueExpr))
+            case .subscriptAccess(let object, let index):
+                return .statement(.subscriptAssign(object: object, index: index, value: valueExpr))
             default:
                 throw AnyLangError.syntaxError("Invalid assignment target")
             }

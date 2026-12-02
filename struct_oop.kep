@@ -1,0 +1,89 @@
+# Go-style struct declarations with typed zero values and receiver methods.
+struct Vector {
+    x: int
+    y: int
+}
+
+struct IntRange {
+    start: int
+    end: int
+}
+
+func (self IntRange) __len__() {
+    return self.end - self.start
+}
+
+func (self IntRange) __getitem__(index: int) {
+    return self.start + index
+}
+
+func (self Vector) __add__(other: Vector) {
+    return Vector(self.x + other.x, self.y + other.y)
+}
+
+func (self Vector) __sub__(other: Vector) {
+    return Vector(self.x - other.x, self.y - other.y)
+}
+
+func (self Vector) __mul__(scale: int) {
+    return Vector(self.x * scale, self.y * scale)
+}
+
+func (self Vector) __mul__(other: Vector) {
+    return Vector(self.x * other.x, self.y * other.y)
+}
+
+func (self Vector) describe(value: int) {
+    return "integer=" + str(value)
+}
+
+func (self Vector) describe(value: str) {
+    return "string=" + value
+}
+
+func (self Vector) __truediv__(scale: int) {
+    return Vector(int(self.x / scale), int(self.y / scale))
+}
+
+func (self Vector) __iadd__(other: Vector) {
+    self.x += other.x
+    self.y += other.y
+    return self
+}
+
+func (self Vector) __getitem__(index: int) {
+    if index == 0 {
+        return self.x
+    } else {
+        return self.y
+    }
+}
+
+func (self Vector) __setitem__(index: int, value: int) {
+    if index == 0 {
+        self.x = value
+    } else {
+        self.y = value
+    }
+}
+
+let a = Vector(2, 3)
+let b = Vector(4, 5)
+let sum = a + b
+let difference = b - a
+let scaled = a * 3
+let quotient = scaled / 3
+
+print("zero value:", Vector())
+print("sum:", sum, "difference:", difference)
+print("scaled:", scaled, "quotient:", quotient)
+print("overloaded multiply:", a * b)
+print("overloaded method:", a.describe(7), a.describe("seven"))
+print("index:", a[0], a[1])
+a[0] = 10
+print("set index:", a)
+a += b
+print("in-place add:", a)
+for value from IntRange(3, 6) {
+    print("custom sequence:", value)
+}
